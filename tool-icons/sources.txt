@@ -1,0 +1,14 @@
+Official artwork sources (scaled for desktop display)
+orca.png  https://github.com/stablyai/orca/blob/HEAD/resources/build/icon.png
+paseo.png  https://github.com/getpaseo/paseo/blob/HEAD/packages/desktop/assets/128x128.png
+multica.png  https://github.com/multica-ai/multica/blob/main/apps/desktop/build/icon.png
+herdr.png  https://github.com/herdrdev/herdr-app/blob/HEAD/assets/icons/herdr-ui-icon-clean.png
+magpie.png  https://github.com/yetone/magpie/blob/HEAD/build/windows/icon-128.png
+switch.png  https://github.com/farion1231/cc-switch/blob/HEAD/src-tauri/icons/128x128.png
+v2rayn.png  https://github.com/2dust/v2rayN/blob/HEAD/v2rayN/v2rayN.Windows/Resources/NotifyIcon1.ico
+verge.png  https://github.com/clash-verge-rev/clash-verge-rev/blob/HEAD/src-tauri/icons/128x128.png
+party.png  https://github.com/mihomo-party-org/clash-party/blob/HEAD/build/icon.png
+mihomo.png  https://github.com/MetaCubeX/Meta-Docs/blob/HEAD/docs/assets/logo.webp
+flclash.png  https://github.com/Vialibrex/FlClash/blob/HEAD/assets/images/icon.png
+sing-box.png  https://github.com/SagerNet/sing-box/blob/HEAD/docs/assets/icon.svg
+xray.png  https://github.com/XTLS/Xray-docs-next/blob/HEAD/docs/public/logo-light.svg

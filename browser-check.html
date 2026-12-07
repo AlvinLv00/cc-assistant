@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CC Assistant 浏览器检测</title>
+<style nonce="__NONCE__">
+  :root { color-scheme: light; font-family: system-ui, "Microsoft YaHei UI", sans-serif; background: #eef2f3; color: #17282f; }
+  body { margin: 0; min-height: 100vh; }
+  main { max-width: 36rem; margin: clamp(2rem, 10vh, 6rem) auto 2rem; padding: 2rem; background: #fff; border: 1px solid #dce5e7; border-radius: 8px; }
+  h1 { font-weight: 600; font-size: 1.75rem; margin: 0 0 1rem; }
+  p { line-height: 1.7; color: #50626a; }
+  dl { margin: 1.25rem 0; }
+  dt { font-weight: 600; }
+  dd { margin: .25rem 0 1rem; color: #50626a; overflow-wrap: anywhere; }
+  button { font: inherit; padding: .75rem 1rem; color: #fff; background: #176657; border: 1px solid #176657; border-radius: 4px; cursor: pointer; }
+  button:focus-visible { outline: 3px solid #17282f; outline-offset: 3px; }
+  @media (max-width: 42rem) { main { margin: 2rem 1rem; padding: 1.25rem; } }
+</style>
+<main>
+  <h1>CC Assistant 浏览器检测</h1>
+  <p id="result" role="status">正在读取这个浏览器配置档的环境。</p>
+  <dl>
+    <dt>浏览器公网 IP</dt><dd id="ip">检测中</dd>
+    <dt>DNS 解析器</dt><dd id="dns">检测中</dd>
+    <dt>WebRTC 公网候选</dt><dd id="ice">检测中</dd>
+  </dl>
+  <h2>当前配置的浏览器指纹</h2>
+  <dl>
+    <dt>浏览器与平台</dt><dd id="fp-platform">读取中</dd>
+    <dt>语言与时区</dt><dd id="fp-locale">读取中</dd>
+    <dt>屏幕与缩放</dt><dd id="fp-screen">读取中</dd>
+    <dt>逻辑处理器</dt><dd id="fp-cpu">读取中</dd>
+  </dl>
+  <p>本页使用 IPinfo、DNS Leak 和 Google STUN 检测当前浏览器配置档，各项结果会分别同步到助手。</p>
+  <button id="retry" type="button">重新检测</button>
+</main>
+<script nonce="__NONCE__">
+  const status = document.querySelector('#result');
+  const retry = document.querySelector('#retry');
+  const ipResult = document.querySelector('#ip');
+  const dnsResult = document.querySelector('#dns');
+  const iceResult = document.querySelector('#ice');
+  function bounded(promise) {
+    return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 1500))]);
+  }
+  function browserBrand(brands) {
+    return ['Microsoft Edge', 'Google Chrome', 'Chromium']
+      .map(name => brands.find(brand => brand.brand === name))
+      .find(Boolean);
+  }
+
+  async function localPost(path, payload, timeout = 9000) {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeout)
+    });
+    if (!response.ok) throw new Error('callback failed');
+    return response;
+  }
+
+  async function testIP(host) {
+    try {
+      const response = await fetch('https://' + host + '/json', {
+        cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(6500)
+      });
+      const {ip} = await response.json();
+      return typeof ip === 'string' ? ip : '';
+    } catch { return ''; }
+  }
+
+  async function publishNetwork(kind, values, label) {
+    try {
+      const observation = await (await localPost('network-observation', {kind, ...values})).json();
+      label.textContent = observation[1];
+    } catch {} // The complete report below retries the same readings.
+    return values;
+  }
+
+  async function testDNS() {
+    let dns = [];
+    try {
+      const {id, hosts} = await (await localPost('dns-start', {})).json();
+      await Promise.allSettled(hosts.map(host => fetch('https://' + host + '/', {
+        mode: 'no-cors', credentials: 'omit', cache: 'no-store',
+        signal: AbortSignal.timeout(5500)
+      })));
+      dns = await (await localPost('dns-result', {id})).json();
+      if (dns.length === 0) {
+        await new Promise(resolve => setTimeout(resolve, 850));
+        dns = await (await localPost('dns-result', {id})).json();
+      }
+    } catch {}
+    try {
+      const synchronized = await (await localPost('dns-observation', {dns})).json();
+      dnsResult.textContent = synchronized[1];
+    } catch {}
+    return dns;
+  }
+
+  async function testICE() {
+    if (!window.RTCPeerConnection) return [];
+    let connection;
+    let timer;
+    const candidates = new Set();
+    try {
+      connection = new RTCPeerConnection({iceServers: [{urls: 'stun:stun.l.google.com:19302'}]});
+      const collected = new Promise(resolve => {
+        timer = setTimeout(resolve, 6000);
+        connection.addEventListener('icecandidate', event => {
+          const candidate = event.candidate;
+          if (!candidate) { resolve(); return; }
+          const words = candidate.candidate.split(' ');
+          const type = candidate.type || words[7];
+          const address = candidate.address || words[4];
+          if ((type === 'srflx' || type === 'host') && address && !address.endsWith('.local')) {
+            candidates.add(address);
+          }
+        });
+      });
+      connection.createDataChannel('network-test');
+      await Promise.race([
+        (async () => {
+          await connection.setLocalDescription(await connection.createOffer());
+          await collected;
+        })(),
+        collected
+      ]);
+    } catch {} finally {
+      clearTimeout(timer);
+      connection?.close();
+    }
+    return [...candidates].slice(0, 24);
+  }
+
+  async function collect() {
+    retry.disabled = true;
+    status.textContent = '正在读取这个浏览器配置档的环境。';
+    ipResult.textContent = dnsResult.textContent = iceResult.textContent = '检测中';
+    const ip = Promise.all([testIP('ipinfo.io'), testIP('v6.ipinfo.io')]).then(results => {
+      const addresses = results.filter(Boolean);
+      return {
+        browserIPv4: addresses.find(value => !value.includes(':')),
+        browserIPv6: addresses.find(value => value.includes(':'))
+      };
+    });
+    const ipSync = ip.then(values => publishNetwork('ip', values, ipResult));
+    const iceSync = Promise.all([ip, testICE()]).then(([values, ice]) =>
+      publishNetwork('webrtc', {...values, ice}, iceResult));
+    const network = Promise.all([ipSync, testDNS(), iceSync]);
+    const facts = {
+      browserZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      browserLanguage: navigator.language,
+      browserCpu: String(navigator.hardwareConcurrency || ''),
+      platform: navigator.platform
+    };
+    const data = navigator.userAgentData;
+    if (data?.getHighEntropyValues) {
+      try {
+        const extra = await bounded(data.getHighEntropyValues(['platformVersion', 'fullVersionList']));
+        const version = browserBrand(extra.fullVersionList || []);
+        if (version) facts.browserVersion = version.brand + ' ' + version.version;
+        facts.platform = [data.platform || navigator.platform, extra.platformVersion].filter(Boolean).join(' / ');
+      } catch {}
+    }
+    if (!facts.browserVersion) {
+      const ua = navigator.userAgent;
+      const token = ua.match(/(?:Edg|Chrome|Firefox|Version)\/[\d.]+/g)?.at(-1);
+      if (token) facts.browserVersion = token + '（UA）';
+    }
+    document.getElementById('fp-platform').textContent = [facts.browserVersion, facts.platform].filter(Boolean).join(' · ') || '未提供';
+    document.getElementById('fp-locale').textContent = [facts.browserLanguage, facts.browserZone].filter(Boolean).join(' · ');
+    document.getElementById('fp-screen').textContent = screen.width + ' × ' + screen.height + ' · ' + screen.colorDepth + ' 位 · 像素比 ' + devicePixelRatio;
+    document.getElementById('fp-cpu').textContent = facts.browserCpu || '未提供';
+    try {
+      facts.browserLocation = (await bounded(navigator.permissions.query({name: 'geolocation'}))).state;
+    } catch {}
+    try {
+      const [, dns, networkReadings] = await network;
+      const response = await localPost('result', {...facts, ...networkReadings, dns});
+      const results = await response.json();
+      ipResult.textContent = results['浏览器公网 IP'][1];
+      dnsResult.textContent = results['DNS 实测'][1];
+      iceResult.textContent = results['WebRTC 实测'][1];
+      status.textContent = '环境及网络读数已返回本机助手。';
+    } catch {
+      status.textContent = '路由助手没有收到结果。请从面板重新打开检测页。';
+    } finally {
+      retry.disabled = false;
+    }
+  }
+  retry.addEventListener('click', collect);
+  collect();
+</script>
+</html>

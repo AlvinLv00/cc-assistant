@@ -1,0 +1,93 @@
+package main
+
+import (
+	"errors"
+	"net/netip"
+	"os"
+	"testing"
+
+	"github.com/tailscale/wf"
+	"golang.org/x/sys/windows"
+)
+
+func TestGlobalReadbackReportsEnumerationFailure(t *testing.T) {
+	failure := errors.New("unavailable")
+	_, _, err := globalFilters(func() ([]*wf.Rule, error) { return nil, failure })
+	if !errors.Is(err, failure) {
+		t.Fatalf("expected unreadable WFP snapshot, got %v", err)
+	}
+}
+
+// Opt-in administrator integration test. All test objects are created inside
+// a transaction that always aborts; the policy never processes live traffic.
+func TestWindowsPolicyReadbackTransaction(t *testing.T) {
+	if os.Getenv("CC_TEST_WFP_READBACK") != "1" {
+		t.Skip("requires an elevated Windows test session")
+	}
+	session, err := wf.New(&wf.Options{Name: "CC Assistant readback test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	id, err := windows.GenerateGUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolated := wf.SublayerID(id)
+	plan := globalPlan{Mode: "tun", Strict: true, Interface: 4, Client: `C:\test\v2rayN.exe`,
+		Peers: []globalPeer{{Address: netip.MustParseAddr("192.0.2.1"), Port: 443, Core: `C:\test\xray.exe`}}}
+	const luid = 99
+	rules, err := globalRules(plan, luid, func(path string) (string, error) { return path, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	abort := errors.New("verified; abort test transaction")
+	err = session.ChangeRules(nil, nil, func() error {
+		if err := session.AddSublayer(&wf.Sublayer{ID: isolated, Name: "Readback test", Persistent: true}); err != nil {
+			return err
+		}
+		originals := make(map[wf.RuleID]wf.RuleID)
+		for _, rule := range rules {
+			if !rule.Persistent {
+				continue
+			}
+			key := ruleID(id.String()+rule.ID.String(), 0)
+			originals[key] = rule.ID
+			rule.ID, rule.Sublayer = key, isolated
+			if err := session.AddRule(rule); err != nil {
+				return err
+			}
+		}
+		all, err := session.Rules()
+		if err != nil {
+			return err
+		}
+		var readback []*wf.Rule
+		for _, rule := range all {
+			if rule.Sublayer == isolated {
+				if rule.KernelID == 0 {
+					return errors.New("missing Windows filter ID")
+				}
+				rule.ID = originals[rule.ID]
+				readback = append(readback, rule)
+			}
+		}
+		status := globalStatus(readback)
+		if status.Count != len(originals) || status.Mode != plan.Mode || !status.ProcessBound || !status.Strict || status.InterfaceLUID != luid {
+			return errors.New("native readback did not match the process-bound policy")
+		}
+		return abort
+	})
+	if !errors.Is(err, abort) {
+		t.Fatal(err)
+	}
+	layers, err := session.Sublayers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, layer := range layers {
+		if layer.ID == isolated {
+			t.Fatal("test policy remained after transaction abort")
+		}
+	}
+}

@@ -1,0 +1,194 @@
+[
+  {
+    "remarks": "Desktop listener · fixed TCP",
+    "enabled": true,
+    "inboundTag": ["socks2"],
+    "network": "tcp",
+    "outboundTag": "AgentRoute-Claude-Fixed"
+  },
+  {
+    "remarks": "Desktop listener · block UDP",
+    "enabled": true,
+    "inboundTag": ["socks2"],
+    "network": "udp",
+    "outboundTag": "block"
+  },
+  {
+    "remarks": "WebRTC Guard · STUN/TURN ports",
+    "enabled": true,
+    "network": "tcp,udp",
+    "port": "3478,5349,19302-19309",
+    "outboundTag": "block"
+  },
+  {
+    "remarks": "WebRTC Guard · domain keywords",
+    "enabled": true,
+    "domain": [
+      "ext:agentroute-xray.dat:webrtc-guard"
+    ],
+    "outboundTag": "block"
+  },
+  {
+    "remarks": "Existing preference · block UDP/443",
+    "enabled": true,
+    "network": "udp",
+    "port": "443",
+    "outboundTag": "block"
+  },
+  {
+    "remarks": "Claude · fixed node · domains",
+    "enabled": true,
+    "domain": [
+      "domain:claude.ai",
+      "domain:anthropic.com",
+      "domain:claude.com",
+      "domain:claudeusercontent.com",
+      "domain:claude.app",
+      "domain:claudemcpcontent.com",
+      "domain:clau.de",
+      "full:api-iam.intercom.io",
+      "full:nexus-websocket-a.intercom.io",
+      "full:us5.datadoghq.com",
+      "full:http-intake.logs.us5.datadoghq.com",
+      "full:browser-intake-us5-datadoghq.com",
+      "full:r.stripe.com",
+      "full:us.sentry.io",
+      "domain:siftscience.com",
+      "full:fcmtoken.googleapis.com"
+    ],
+    "outboundTag": "AgentRoute-Claude-Fixed"
+  },
+  {
+    "remarks": "OpenAI · fixed node · domains",
+    "enabled": true,
+    "domain": [
+      "domain:chatgpt.com",
+      "domain:openai.com",
+      "domain:oaistatic.com",
+      "domain:oaiusercontent.com",
+      "domain:oaistatsig.com",
+      "domain:openaimerge.com",
+      "full:o207216.ingest.sentry.io",
+      "full:o33249.ingest.sentry.io",
+      "full:rum.browser-intake-datadoghq.com"
+    ],
+    "outboundTag": "AgentRoute-Claude-Fixed"
+  },
+  {
+    "remarks": "LAN IP · direct",
+    "enabled": true,
+    "ip": [
+      "geoip:private"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "remarks": "LAN domain · direct",
+    "enabled": true,
+    "domain": [
+      "geosite:private"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "remarks": "Google services · current proxy",
+    "enabled": true,
+    "domain": [
+      "domain:google.com",
+      "domain:gmail.com",
+      "domain:gstatic.com",
+      "domain:googleapis.com",
+      "domain:googleusercontent.com"
+    ],
+    "outboundTag": "proxy"
+  },
+  {
+    "remarks": "Perfect Rules · AI",
+    "enabled": true,
+    "domain": ["geosite:category-ai-!cn"],
+    "outboundTag": "proxy"
+  },
+  {
+    "remarks": "Perfect Rules · ads",
+    "enabled": true,
+    "domain": ["geosite:category-ads-all"],
+    "outboundTag": "block"
+  },
+  {
+    "remarks": "Perfect Rules · YouTube",
+    "enabled": true,
+    "domain": ["geosite:youtube"],
+    "outboundTag": "proxy"
+  },
+  {
+    "remarks": "Microsoft Store · content",
+    "enabled": true,
+    "domain": ["full:storeedge.microsoft.com", "full:storeedgefd.dsx.mp.microsoft.com"],
+    "network": "tcp",
+    "port": "80,443",
+    "outboundTag": "proxy"
+  },
+  {
+    "remarks": "Perfect Rules · China domain",
+    "enabled": true,
+    "domain": ["geosite:cn"],
+    "outboundTag": "direct"
+  },
+  {
+    "remarks": "Perfect Rules · China IP",
+    "enabled": true,
+    "ip": ["geoip:cn"],
+    "outboundTag": "direct"
+  },
+  {
+    "remarks": "AgentRoute · private",
+    "enabled": true,
+    "domain": [
+      "ext:agentroute-xray.dat:private"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "remarks": "AgentRoute · reject",
+    "enabled": true,
+    "domain": [
+      "ext:agentroute-xray.dat:reject"
+    ],
+    "outboundTag": "block"
+  },
+  {
+    "remarks": "AgentRoute · proxy",
+    "enabled": true,
+    "domain": [
+      "ext:agentroute-xray.dat:proxy"
+    ],
+    "outboundTag": "proxy"
+  },
+  {
+    "remarks": "AgentRoute · direct",
+    "enabled": true,
+    "domain": [
+      "ext:agentroute-xray.dat:direct"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "remarks": "AgentRoute · CN IP",
+    "enabled": true,
+    "ip": [
+      "ext:agentroute-xray.dat:cn-ip"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "remarks": "Default proxy · application traffic",
+    "enabled": true,
+    "inboundTag": [
+      "socks",
+      "http",
+      "tun"
+    ],
+    "network": "tcp,udp",
+    "outboundTag": "proxy"
+  }
+]
