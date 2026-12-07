@@ -72,7 +72,7 @@ class RuntimeTests(unittest.TestCase):
             {"metadata": {"host": "claude.ai.example.org", "process": "my-codex-test"}, "chains": ["secret-node"]},
         ]})
         saved, loaded, observed = self.read()
-        self.assertIn("文件首部 20 条", saved)
+        self.assertIn(f"文件首部 {len(self.config['rules'])} 条固定规则 → fixed", saved)
         self.assertIn("已加载", loaded)
         self.assertIn("固定节点一致 1", observed)
         self.assertIn("DIRECT 1", observed)
