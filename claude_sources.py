@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import stat
 from urllib.parse import urlsplit
 
@@ -18,9 +19,19 @@ def describe_value(name, value):
         return "值的格式需核对"
     if not value.strip():
         return "设置为空"
+    if name == "NO_PROXY":
+        entries = [s.split(":", 1)[0].lstrip(".").rstrip(".")
+                   for s in re.split(r"[\s,]+", value.strip().lower())]
+        if "*" in entries:
+            return "含全局通配符，Claude Code 可能跳过应用代理"
+        if any(host == suffix or host.endswith("." + suffix)
+               for suffix in entries if suffix for host in ("api.anthropic.com", "platform.claude.com", "claude.ai")):
+            return "包含 Claude 服务域名，相关请求可能跳过应用代理"
     if name in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "ANTHROPIC_BASE_URL"}:
         try:
             url = urlsplit(value)
+            if name != "ANTHROPIC_BASE_URL" and url.scheme.startswith("socks"):
+                return "Claude Code 不支持 SOCKS 代理地址，请核对 HTTP 代理入口"
             if url.hostname in {"localhost", "127.0.0.1", "::1"}:
                 return f"本机端口 {url.port}" if url.port else "本机地址"
             if name == "ANTHROPIC_BASE_URL" and url.hostname == "api.anthropic.com":
@@ -103,5 +114,7 @@ def report(project=None):
             lines.append("  路径为相对或网络位置，未核验")
         else:
             lines += file_rows(path)
+    lines += ["", "这里列出各来源的设置。终端、启动参数和组织托管设置可能不同。",
+              "环境变量修改后请重新启动 Claude Code。跳过应用代理时仍可能由系统 TUN 接管。"]
     return "\n".join(lines)
 

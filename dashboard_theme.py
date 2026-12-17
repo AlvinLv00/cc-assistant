@@ -21,7 +21,7 @@ HEADER = "#183b52"
 HEADER_TEXT = "#d8e8f7"
 FONT = ({"win32": "Microsoft YaHei UI", "darwin": "PingFang SC"}.get(sys.platform, "Noto Sans CJK SC"), 10)
 APP_NAME = "CC Assistant"
-APP_VERSION = "1.5.55"
+APP_VERSION = "1.5.58"
 APP_AUTHOR = "AlvinLv"
 TAGLINE = "网络 · 路由 · 环境检测助手"
 ICONS = {"route": "\ue968", "shield": "\ue72e", "pulse": "\ue9d9", "globe": "\ue774",
@@ -152,7 +152,7 @@ class ExitMetrics(tk.Frame):
         states = {"match": "已优化", "mismatch": "待优化"}
         lines = [f"{name}　{states.get(state, '待核验')}" for name, state in self.checks]
         messagebox.showinfo("IP 评分与优化明细",
-            "IP 评分衡量出口与海外住宅线路目标的匹配程度。该分数由助手计算，IP 信誉和历史滥用情况未参与评估。"
+            "IP 评分只衡量出口与海外住宅线路目标的匹配程度。未评估网速、线路稳定性、是否独享、IP 信誉或历史滥用情况。"
             "\n中国大陆出口为 0 分。其他已识别地区按 IPinfo 网络类型计分：住宅代理标记 100、ISP 90、移动 75、"
             "企业／教育／政府 60、机房 40。缺少地区或类型时待评分。ISP 分类无法确认家庭宽带。"
             "\n\n环境优化项\n" + "\n".join(lines), parent=self.winfo_toplevel())

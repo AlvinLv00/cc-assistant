@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -24,6 +25,21 @@ class DNSAssessmentTests(unittest.TestCase):
 
 
 class ProxyProfileTests(unittest.TestCase):
+    def test_detects_stale_receipt_missing_target_and_global_mode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "clash.yaml"
+            kind = "Clash / Mihomo"
+            path.write_text('proxies: [{name: home, type: socks5}]\nmode: rule\nrules: []\n', encoding="utf-8")
+            proxy_profiles.apply(path, kind, "home")
+            text = path.read_text(encoding="utf-8")
+            for key, value, reason in (("mode: rule", "mode: global", "规则模式"),
+                                       ("name: home", "name: gone", "节点已缺失")):
+                path.write_text(text.replace(key, value), encoding="utf-8")
+                self.assertIn(reason, proxy_profiles.verify(path, kind))
+            path.write_text(text, encoding="utf-8")
+            with patch.object(proxy_profiles, "build_rules", return_value=["changed"]):
+                self.assertIn("清单已变化", proxy_profiles.verify(path, kind))
+
     def test_clash_local_backup_restore_and_preservation(self):
         original = ("# keep note\nproxies:\n  - {name: home, type: socks5, server: 1.1.1.1, port: 1080}\n"
                     "rules:\n  # keep exception\n  - DOMAIN,custom.example,DIRECT\n  - MATCH,DIRECT\nmode: rule\n")

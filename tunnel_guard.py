@@ -547,4 +547,4 @@ def claude_exit():
         return "暂未核验", f"已核对固定出站规则。出口暂未测得，IPinfo 未返回有效结果。{error}", "warn"
     if claude_route() != (root, config, domains, fixed):
         raise ValueError("检测期间 AgentRoute 或出站已变化。请使用当前配置重新复测。")
-    return "实测通过", "Claude 样本命中固定出站，出口探测通过。", "good"
+    return "实测通过", "本地模拟命中固定出站，IPinfo 出口可达。未访问 Claude。", "good"

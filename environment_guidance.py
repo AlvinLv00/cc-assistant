@@ -48,6 +48,9 @@ def reading(key, facts, target=None, windows=None):
         "region": target.country,
     }
     planned = expected.get(key, "")
+    browser_english = key == "browserLanguage" and language_key(planned).partition("-")[0] == "en"
+    if browser_english:
+        planned = "英语（任意地区）"
     if not value or value == "未验证":
         cpu = facts.get("systemCpu") if key == "browserCpu" else None
         return Reading(f"Windows {cpu}，浏览器待测" if cpu else "未验证", "unverified", planned)
@@ -56,7 +59,14 @@ def reading(key, facts, target=None, windows=None):
     if not planned:
         return Reading(value, "info")
 
-    matches = language_key(value) == language_key(planned) if key.endswith("Language") else value == planned
+    if key in ("exitZone", "browserZone"):
+        matches = target.matches_browser_zone(value)
+    elif browser_english:
+        matches = language_key(value).partition("-")[0] == "en"
+    elif key.endswith("Language"):
+        matches = language_key(value) == language_key(planned)
+    else:
+        matches = value == planned
     if key == "region" and windows and (culture := windows.get("culture")):
         matches = matches and language_key(culture) == language_key(target.language)
         value = f"{value} / {culture}"
@@ -77,12 +87,12 @@ def browser_family(version):
 
 BROWSER_LANGUAGE = {
     "chrome": (
-        "在 Chrome 当前配置档打开「设置 → 语言」。添加目标地区对应的语言，再将它移到首选语言列表顶部。",
+        "在 Chrome 当前配置档打开「设置 → 语言」。添加目标语言，再将它移到首选语言列表顶部。",
         "chrome://settings/languages",
         "https://support.google.com/chrome/answer/173424?co=GENIE.Platform%3DDesktop&hl=zh-Hans",
     ),
     "edge": (
-        "在 Edge 当前配置档打开「设置 → 语言」。添加目标地区对应的语言，再将它移到首选语言列表顶部。",
+        "在 Edge 当前配置档打开「设置 → 语言」。添加目标语言，再将它移到首选语言列表顶部。",
         "edge://settings/languages", "https://support.microsoft.com/en-us/edge/use-microsoft-edge-in-another-language",
     ),
     "firefox": (

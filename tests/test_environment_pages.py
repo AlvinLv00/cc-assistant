@@ -2,6 +2,7 @@ import json
 from threading import Event
 import time
 import tkinter as tk
+from tkinter import ttk
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -77,6 +78,29 @@ class EnvironmentPagesTests(unittest.TestCase):
                 change.assert_called_with(action)
                 self.assertTrue(desktop.port_enable.instate(["!disabled"]))
             self.assertEqual(refresh.call_count, 3)
+
+    def test_domain_dialog_switches_between_templates_simulation_and_logs(self):
+        self.root = tk.Tk()
+        self.addCleanup(self.root.destroy)
+        app = panel.Panel(self.root, autostart=False)
+        app.show_rules()
+        self.root.update()
+        dialog = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)
+                      and w.title() == "AgentRoute 规则")
+
+        def walk(w):
+            yield w
+            for child in w.winfo_children():
+                yield from walk(child)
+        buttons = {w.cget("text"): w for w in walk(dialog) if isinstance(w, ttk.Button)}
+        text = next(w for w in walk(dialog) if isinstance(w, tk.Text))
+        with patch.object(diagnostics, "audit_claude_domains", return_value=("audit-result", ())), \
+                patch.object(diagnostics, "recent_rejected_domains", return_value=("拒绝", ("example.org",))):
+            for label, expected in (("核验 Claude 域名", "audit-result"), ("查看近期拒绝", "example.org"),
+                                    ("规则清单", "模板规则顺序")):
+                buttons[label].invoke()
+                self.wait_for(lambda: expected in text.get("1.0", "end"))
+                self.assertTrue(buttons[label].instate(["!disabled"]))
 
     def test_routing_groups_maintenance_and_exposes_lock_recovery(self):
         self.root = tk.Tk()

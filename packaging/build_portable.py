@@ -15,7 +15,7 @@ PACKAGING = Path(__file__).resolve().parent
 SOURCE = PACKAGING.parent
 APP_FILES = (
     "agent_maintenance.py", "claude_sources.py", "maintenance_ui.py", "assistant_exe.py", "browser_privacy.py", "browser-check.html", "cc-mark.png", "cc-symbols.png", "copy_menu.py",
-    "dashboard_theme.py", "diagnostics.py", "environment_check.py", "ipinfo_result.py", "network_checks.py",
+    "dashboard_theme.py", "diagnostics.py", "domain_audit.py", "environment_check.py", "ipinfo_result.py", "network_checks.py",
     "oneclick.py", "portable_panel.py", "portable_runtime.py", "mac_network_events.py", "proxy_inventory.py", "proxy_profiles.py", "proxy_profile_ui.py",
     "residential.py", "routing.json", "tools_catalog.py", "tools_ui.py", "update_agentroute.py",
 )

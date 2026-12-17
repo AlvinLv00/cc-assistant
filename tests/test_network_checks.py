@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import diagnostics
+import environment_guidance
 import environment_settings
 import network_checks
 import oneclick
@@ -158,3 +159,32 @@ class ApplyPreflightTests(unittest.TestCase):
         details = environment_settings.apply_for_exit(lambda: ("line", "address", "US", "America/New_York"))
         self.assertEqual(details, ("美国东部", "US", "America/New_York", "已设置"))
         apply.assert_called_once_with("美国东部")
+
+    @patch.object(environment_settings, "apply", return_value="已设置")
+    def test_malaysia_exit_selects_malaysia_and_compares_shared_windows_zone(self, apply):
+        probe = lambda: ("线路", "示例 IP", "MY", "Asia/Kuala_Lumpur")
+        self.assertEqual(environment_settings.apply_for_exit(probe),
+                         ("马来西亚", "MY", "Asia/Kuala_Lumpur", "已设置"))
+        apply.assert_called_once_with("马来西亚")
+        target = environment_settings.PRESETS["马来西亚"]
+        self.assertEqual((target.geo, target.language, target.windows_zone), (167, "en-MY", "Singapore Standard Time"))
+        self.assertEqual(environment_settings.preset_for_exit("SG", "Asia/Singapore").name, "新加坡")
+        self.assertIsNone(environment_settings.preset_for_exit("MY", "Asia/Shanghai"))
+        for zone in ("Asia/Kuala_Lumpur", "Asia/Kuching", "Asia/Singapore"):
+            with self.subTest(zone=zone):
+                self.assertEqual(environment_settings.preset_for_exit("MY", zone), target)
+                for key in ("exitZone", "browserZone"):
+                    self.assertEqual(environment_guidance.reading(key, {key: zone}, target).status, "match")
+        facts = {"exitCountry": "MY", "systemZone": "Singapore Standard Time", "region": "MY",
+                 "browserLanguage": "en-US", "systemLanguage": "en-US"}
+        for key in ("exitCountry", "systemZone"):
+            self.assertEqual(environment_guidance.reading(key, facts, target).status, "match")
+        for key in ("systemLanguage", "region"):
+            self.assertEqual(environment_guidance.reading(key, facts, target, {"culture": "en-US"}).status, "mismatch")
+        self.assertEqual(environment_guidance.reading("region", facts, target, {"culture": "en-MY"}).status, "match")
+
+        for language, status in (("en", "match"), ("en-MY", "match"), ("en-US", "match"), ("en-GB", "match"),
+                                 ("ms-MY", "mismatch"), ("", "unverified")):
+            with self.subTest(language=language):
+                reading = environment_guidance.reading("browserLanguage", {"browserLanguage": language}, target)
+                self.assertEqual(reading.status, status)

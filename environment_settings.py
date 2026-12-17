@@ -20,6 +20,10 @@ class Region:
     geo: int
     windows_zone: str
     browser_zone: str
+    browser_zone_aliases: tuple[str, ...] = ()
+
+    def matches_browser_zone(self, zone):
+        return zone == self.browser_zone or zone in self.browser_zone_aliases
 
 
 REGIONS = (
@@ -35,6 +39,8 @@ REGIONS = (
     Region("日本", "JP", "ja-JP", 122, "Tokyo Standard Time", "Asia/Tokyo"),
     Region("韩国", "KR", "ko-KR", 134, "Korea Standard Time", "Asia/Seoul"),
     Region("新加坡", "SG", "en-SG", 215, "Singapore Standard Time", "Asia/Singapore"),
+    Region("马来西亚", "MY", "en-MY", 167, "Singapore Standard Time", "Asia/Kuala_Lumpur",
+           ("Asia/Kuching", "Asia/Singapore")),
     Region("澳大利亚东部", "AU", "en-AU", 12, "AUS Eastern Standard Time", "Australia/Sydney"),
     Region("中国大陆", "CN", "zh-CN", 45, "China Standard Time", "Asia/Shanghai"),
     Region("中国香港", "HK", "zh-HK", 104, "China Standard Time", "Asia/Hong_Kong"),
@@ -44,7 +50,7 @@ PRESETS = {region.name: region for region in REGIONS}
 
 
 def preset_for_exit(country, zone):
-    return next((region for region in REGIONS if region.country == country and region.browser_zone == zone), None)
+    return next((region for region in REGIONS if region.country == country and region.matches_browser_zone(zone)), None)
 
 
 def apply_for_exit(probe):

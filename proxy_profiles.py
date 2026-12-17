@@ -204,7 +204,17 @@ def verify(path, kind):
         return "未下发。"
     saved = receipt["rules"]
     rules = rule_container(data, kind).get("rules", [])
-    if rules[:len(saved)] != saved:
+    if not saved or not isinstance(rules, list) or rules[:len(saved)] != saved:
         return "规则不在列表首部，或已被客户端替换。"
+    if kind == "Clash / Mihomo":
+        if str(data.get("mode", "rule")).casefold() != "rule":
+            return "专项规则已写入，但文件未使用规则模式。请核对客户端当前模式。"
+        target = saved[0].rsplit(",", 1)[-1]
+    else:
+        target = saved[0].get("outboundTag" if kind == "Xray" else "outbound")
+    if target not in fixed_targets(data, kind):
+        return "专项规则指向的固定节点已缺失、重名或类型发生变化。请重新选择节点。"
+    if saved != build_rules(kind, target):
+        return "文件仍保留上次下发的规则，当前专项清单已变化。请核对后重新下发。"
     delta = "检测到其他文件改动。" if digest(raw) != receipt["applied"] else "文件内容与下发时一致。"
     return f"固定规则已写入配置首部。{delta}客户端运行态尚未核验。"

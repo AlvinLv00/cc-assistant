@@ -422,6 +422,8 @@ class Panel:
         text = scrolledtext.ScrolledText(card.body, width=70, height=18, wrap="word", font=FONT)
         text.pack(fill="both", expand=True, pady=(0, 8))
 
+        request = 0
+
         def display(value):
             text.configure(state="normal")
             text.delete("1.0", "end")
@@ -432,10 +434,12 @@ class Panel:
             rules = oneclick.routing_rules()
             domains = (f"{r['remarks']}\n" + "\n".join(r["domain"]) for r in rules
                        if r["remarks"] in oneclick.SERVICE_RULES)
-            display("\n\n".join(domains) + "\n\n完整规则顺序\n" +
-                    "\n".join(f"{i}. {r['remarks']} → {r['outboundTag']}" for i, r in enumerate(rules, 1)))
+            listing = ("助手规则模板 · 含本地增补，生效情况请点「核验 Claude 域名」\n\n"
+                       + "\n\n".join(domains) + "\n\n模板规则顺序\n" +
+                       "\n".join(f"{i}. {r['remarks']} → {r['outboundTag']}" for i, r in enumerate(rules, 1)))
         except (OSError, ValueError) as error:
-            display(str(error))
+            listing = str(error)
+        display(listing)
 
         def edit_domains():
             path = oneclick.service_domains_file()
@@ -450,14 +454,35 @@ class Panel:
             except OSError as error:
                 display(str(error))
 
-        def read_rejections():
-            self.auxiliary("rule-rejections", (dialog, display), diagnostics.recent_rejected_domains)
+        def show(action=None):
+            nonlocal request
+            request += 1
+            if action is None:
+                display(listing)
+                return
+            ticket = request
+            display("正在读取本机配置和日志…" if action == diagnostics.recent_rejected_domains
+                    else "正在本地模拟域名路由，不连接目标网站…")
+
+            def finish(value):
+                audit.state(["!disabled"])
+                rejected.state(["!disabled"])
+                if ticket == request:
+                    display(value)
+
+            audit.state(["disabled"])
+            rejected.state(["disabled"])
+            self.auxiliary("rule-rejections", (dialog, finish), action)
 
         self.label(card.body, "增补格式为 full:精确域名或 domain:域名后缀。保存后重新下发。", background=PAPER).pack(anchor="w")
         actions = tk.Frame(card.body, bg=PAPER)
         actions.pack(fill="x", pady=(8, 0))
+        audit = self.button(actions, "核验 Claude 域名", "shield", lambda: show(diagnostics.audit_claude_domains), primary=True)
+        audit.pack(side="left", padx=(0, 6))
+        rejected = self.button(actions, "查看近期拒绝", "target", lambda: show(diagnostics.recent_rejected_domains))
+        rejected.pack(side="left", padx=(0, 6))
+        self.button(actions, "规则清单", "route", show).pack(side="left", padx=(0, 6))
         self.button(actions, "编辑增补清单", "copy", edit_domains).pack(side="left", padx=(0, 6))
-        self.button(actions, "查看近期拒绝", "target", read_rejections).pack(side="left")
         close = self.button(actions, "关闭", "back", dialog.destroy)
         close.pack(side="right")
         dialog.bind("<Escape>", lambda _: dialog.destroy())

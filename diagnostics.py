@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import time
 
+import domain_audit
 import ipinfo_result
 import network_checks
 import oneclick
@@ -28,7 +29,7 @@ IP_FAMILY_URLS = ipinfo_result.FAMILIES
 PROBE_ERRORS = {7: "无法连接本地检测入站", 22: "检测服务返回 HTTP 错误", 28: "连接超时",
                 35: "TLS 握手失败", 52: "连接无响应", 56: "连接被中断", 60: "TLS 证书校验失败",
                 97: "SOCKS 连接被拒绝或出口无法建立连接"}
-CLAUDE_SAMPLES = ["full:api.anthropic.com", "full:platform.claude.com"]
+CLAUDE_SAMPLES = ["full:" + host for host in domain_audit.CORE_HOSTS]
 OPENAI_SAMPLES = ["full:api.openai.com", "full:auth.openai.com", "full:desktop.chat.openai.com",
                   "full:ws.chatgpt.com", "full:files.oaiusercontent.com", "full:cdn.oaistatic.com"]
 SERVICE_SAMPLES = CLAUDE_SAMPLES + OPENAI_SAMPLES
@@ -72,29 +73,37 @@ def recent_rejected_domains(*, desktop_only=False):
         return "只读取本机 Xray 访问日志。", ()
     if not path.is_absolute():
         path = root / "bin" / "xray" / path
-    with path.open("rb") as file:
-        file.seek(max(0, path.stat().st_size - 65536))
-        data = file.read(65536).decode("utf-8", errors="replace")
-    blocked = {row.get("tag") for row in config.get("outbounds", []) if row.get("protocol") == "blackhole"}
+    try:
+        with path.open("rb") as file:
+            file.seek(max(0, path.stat().st_size - 65536))
+            data = file.read(65536).decode("utf-8", errors="replace")
+    except OSError:
+        return "无法读取 Xray 访问日志，请核对文件位置和权限。", ()
+    blocked = {row.get("tag") for row in config.get("outbounds", []) if row.get("protocol") in {"blackhole", "block"}}
     protected = package_domains() + package_domains(openai=True)
     seen = {}
     for line in reversed(data.splitlines()):
-        match = re.search(r"\b(?:accepted|rejected) (?:(tcp|udp):)?([a-zA-Z0-9.-]+):\d+ \[([^\] ]+) (?:->|>>) ([^\]]+)\]", line)
-        if (not match or match[4] not in blocked
-                or (desktop_only and (match[1] == "udp" or match[3] != "socks2"))):
+        entry = domain_audit.access_entry(line)
+        if not entry:
             continue
-        host = match[2].lower().strip(".")
-        if "." not in host or not any(c.isalpha() for c in host.rsplit(".", 1)[-1]):
+        host, transport, inbound, outbound = entry
+        if outbound not in blocked or (desktop_only and (transport == "udp" or inbound != "socks2")):
             continue
-        covered = any(host == domain or (prefix == "domain" and host.endswith("." + domain))
-                      for prefix, domain in (item.split(":", 1) for item in protected))
-        if not covered:
-            seen.setdefault(host, None)
-        if len(seen) == 20:
-            break
-    message = ("未列入专项清单的近期拒绝域名，所属服务需人工确认" if seen
-               else "在最近的访问日志中未找到可归因到拒绝出站的新域名。")
-    return message, tuple(seen)
+        seen[host] = seen.get(host, 0) + 1
+    # Keep the existing desktop notification limited to new, unlisted hosts.
+    known, other = [], []
+    for host in seen:
+        (known if domain_audit.covered(host, protected) else other).append(host)
+    if desktop_only:
+        return "专用入口未列入清单的拒绝域名", tuple(other[:20])
+    if not seen:
+        return "日志末尾 64 KiB 未发现明确命中阻断出站的域名。无法据此排除超时或系统拦截。", ()
+    rows = []
+    for title, hosts in (("当前专项清单内的历史阻断", known), ("其他阻断，所属应用待确认", other)):
+        if hosts:
+            rows.append(f"\n{title}（{len(hosts)} 个域名，最多展示 20 个）")
+            rows.extend(f"{h}　{seen[h]} 次" for h in hosts[:20])
+    return "Xray 日志末尾 64 KiB · 按最后出现时间排序，含历史记录", tuple(rows)
 
 
 def fixed_route(config, domains):
@@ -413,22 +422,25 @@ def inspect_managed(root, config):
     domains = package_domains()
     tag = fixed_route(config, domains)
     if not tag:
-        report["Claude 固定路由"] = ("异常", "运行配置缺少 14 项固定规则或专用出站标签。", "warn")
+        report["Claude 固定路由"] = ("异常", f"未找到匹配当前 {len(domains)} 条 Claude 规则的固定出站。请核对运行配置。", "warn")
         return report
     try:
         path = oneclick.outbound_path(config, tag)
         openai = package_domains(openai=True)
         desktop_loaded = fixed_route(config, openai) == tag
-        hits = check_route_matches(root, config, domains + CLAUDE_SAMPLES, tag) if valid else None
-        openai_hits = check_route_matches(root, config, openai + OPENAI_SAMPLES, tag) if valid and desktop_loaded else None
-        total = len(domains) + len(CLAUDE_SAMPLES)
+        claude_hosts = sample_hosts(domains + CLAUDE_SAMPLES)
+        openai_hosts = sample_hosts(openai + OPENAI_SAMPLES) if desktop_loaded else []
+        matches = simulate_routes(root, config, claude_hosts + openai_hosts) if valid else {}
+        hits = sum(matches[h] == tag for h in claude_hosts) if valid else None
+        openai_hits = sum(matches[h] == tag for h in openai_hosts) if valid and desktop_loaded else None
+        total = len(claude_hosts)
         detail = describe_front(path)
         if hits == total:
-            detail = f"Claude {hits}/{total} · {detail}"
+            detail = f"本地模拟 Claude {hits}/{total} · {detail}"
             if not desktop_loaded:
                 report["Claude 固定路由"] = ("待升级", f"{detail}。重新应用可添加 OpenAI 域名。", "warn")
                 return report
-            openai_total = len(openai) + len(OPENAI_SAMPLES)
+            openai_total = len(openai_hosts)
             if openai_hits != openai_total:
                 report["Claude 固定路由"] = ("有差异", f"{detail} · OpenAI {openai_hits}/{openai_total}。请核对自定义例外。", "warn")
                 return report
@@ -442,7 +454,8 @@ def inspect_managed(root, config):
             else:
                 report["Claude 固定路由"] = ("线路不同", f"{detail}。点「下发 AgentRoute」选择 v2rayN 后可重新绑定。", "warn")
         elif hits is not None:
-            report["Claude 固定路由"] = ("有差异", f"Claude {hits}/{total} 个样本命中固定出站。请核对置顶例外。", "warn")
+            first = next(h for h in claude_hosts if matches[h] != tag)
+            report["Claude 固定路由"] = ("有差异", f"Claude {hits}/{total} 个样本命中。{first} 未命中。请点「查看 AgentRoute 规则」核验。", "warn")
         else:
             report["Claude 固定路由"] = ("已读到", f"命中未验证 · {detail}", "warn")
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
@@ -592,11 +605,34 @@ def send_domain_probe(port, domain, password):
         reader.read(1)
 
 
+def sample_hosts(domains):
+    return list(dict.fromkeys(rule.split(":", 1)[1] for rule in domains))
+
+
 def check_route_matches(root, config, domains, expected_tag):
+    matches = simulate_routes(root, config, sample_hosts(domains))
+    return sum(matches[rule.split(":", 1)[1]] == expected_tag for rule in domains)
+
+
+def audit_claude_domains():
+    root, config = active_runtime()
+    domains = package_domains()
+    fixed = fixed_route(config, domains)
+    extra = [h for h in sample_hosts(domains) if h not in domain_audit.CORE_HOSTS]
+    hosts = domain_audit.CORE_HOSTS + domain_audit.SHARED_HOSTS + tuple(extra)
+    matches = simulate_routes(root, config, hosts)
+    if active_runtime() != (root, config):
+        raise ValueError("核验期间代理配置发生变化，请重新核验。")
+    protocols = {item["tag"]: item["protocol"] for item in config["outbounds"]}
+    return domain_audit.report(matches, fixed, protocols, local_socket(config)[2], extra), ()
+
+
+def simulate_routes(root, config, hosts):
+    """Resolve local routing decisions with no real outbound credentials or upstreams."""
     if config["routing"].get("domainStrategy", "AsIs") != "AsIs":
         raise ValueError("隔离样本检测要求 AsIs")
     _, _, inbound_tag = local_socket(config)
-    hosts = [rule.split(":", 1)[1] for rule in domains]
+    hosts = list(dict.fromkeys(hosts))
     pattern = r"accepted tcp:([^ :]+):443 \[" + re.escape(inbound_tag) + r" (?:->|>>) ([^\]\r\n]+)\]"
     with tempfile.TemporaryDirectory(prefix="agentroute-routing-") as folder:
         log = Path(folder) / "access.log"
@@ -613,7 +649,7 @@ def check_route_matches(root, config, domains, expected_tag):
                 text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
                 matches = dict(re.findall(pattern, text))
                 if all(host in matches for host in hosts):
-                    return sum(matches[host] == expected_tag for host in hosts)
+                    return matches
                 time.sleep(0.08)
             raise RuntimeError("隔离样本日志不完整")
 
