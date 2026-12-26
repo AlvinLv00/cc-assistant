@@ -413,10 +413,10 @@ def enable():
     verified = asset.stat()
     if (metadata.st_size, metadata.st_mtime_ns) != (verified.st_size, verified.st_mtime_ns):
         raise ValueError("读取期间 AgentRoute IP 数据已更新。请重试。")
-    domains, openai = diagnostics.package_domains(), diagnostics.package_domains(openai=True)
-    fixed = diagnostics.fixed_route(config, domains)
-    if not fixed or diagnostics.fixed_route(config, openai) != fixed:
-        raise ValueError("请先核对 Claude 和 GPT 的固定出口。")
+    groups = diagnostics.service_groups()
+    fixed = diagnostics.shared_fixed_route(config, groups)
+    if not fixed:
+        raise ValueError("请先重新下发 AgentRoute，核对五项服务的固定出口。")
     with socket.socket() as relay, socket.socket() as fallback:
         relay.bind(("127.0.0.1", 0))
         fallback.bind(("127.0.0.1", 0))
@@ -426,7 +426,8 @@ def enable():
             "client": str((root / "v2rayN.exe").resolve()), "core": str(diagnostics.xray(root).resolve()),
             "sidecar": sidecars[0] if sidecars else "",
             "source": address, "runtime": str(runtime), "asset": str(asset), "assetSize": metadata.st_size,
-            "assetTime": metadata.st_mtime_ns, "networks": networks, "deniedNames": domains + openai,
+            "assetTime": metadata.st_mtime_ns, "networks": networks,
+            "deniedNames": [entry for group in groups.values() for entry in group],
             "fallback": fallback_plan(root, config, fixed, fallback_port, state["token"])}
     write_state(state)
     process = None
@@ -454,11 +455,11 @@ def enable():
         configure_routes(root, state)
         oneclick.native_reload(app, pid)
         raw, loaded = wait_runtime(runtime, state, active=True)
-        samples = domains + openai + diagnostics.SERVICE_SAMPLES
-        if (diagnostics.fixed_route(loaded, domains) != fixed or diagnostics.fixed_route(loaded, openai) != fixed
+        samples = diagnostics.service_samples(groups)
+        if (diagnostics.shared_fixed_route(loaded, groups) != fixed
                 or diagnostics.route_outbounds(loaded, fixed) != plan["fallback"]["config"]["outbounds"]
                 or diagnostics.check_route_matches(root, loaded, samples, fixed) != len(samples)):
-            raise RuntimeError("Claude / GPT 固定出口样本未通过核对。")
+            raise RuntimeError("专项服务固定出口样本未通过核对。")
         relay_request(state, "arm", sha256(raw).hexdigest())
         wait_after_reload(state)
     except Exception:

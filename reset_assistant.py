@@ -16,6 +16,34 @@ import tunnel_guard
 ERRORS = (OSError, ValueError, RuntimeError, KeyError, IndexError, TypeError, sqlite3.Error, subprocess.SubprocessError)
 
 
+def verify_restored():
+    def check_desktop():
+        state = desktop_guard.status()
+        return state["ready"] and not state["active"] and not state["rule_count"] and not state.get("errors")
+
+    def check_route():
+        root, config = diagnostics.active_runtime()
+        return (not diagnostics.active_rule_set(root)
+                and not (root / "agentroute/desktop-port-backup.json").exists()
+                and not diagnostics.binding_fixed_tag(config))
+
+    checks = (("全机防护", lambda: tunnel_guard.policy_record()["mode"] == "off"),
+              ("桌面防护", check_desktop),
+              ("国内直连", lambda: domestic_direct.read_state() is None),
+              ("活动规则及入口", check_route),
+              ("IPv6 备份", lambda: not ipv6_settings.backup_path().exists()),
+              ("地区备份", lambda: not environment_settings.backup_path().exists()))
+    steps = []
+    for label, verify in checks:
+        try:
+            ok = bool(verify())
+            detail = "已核验" if ok else "仍有配置或状态未确认，请复核。"
+        except ERRORS:
+            ok, detail = False, "当前无法读回，请复核。"
+        steps.append({"label": "复查 · " + label, "ok": ok, "detail": detail})
+    return steps
+
+
 def run():
     steps = []
 
@@ -64,4 +92,5 @@ def run():
     attempt("v2rayN 路由", client)
     for label, settings in (("物理网卡 IPv6", ipv6_settings), ("Windows 地区、语言和时区", environment_settings)):
         attempt(label, lambda settings=settings: settings.restore() if settings.backup_path().is_file() else "无需恢复。")
+    steps.extend(verify_restored())
     return {"complete": all(step["ok"] for step in steps), "steps": steps, "policy": policy}

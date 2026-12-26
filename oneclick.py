@@ -20,6 +20,7 @@ import time
 import uuid
 
 import update_agentroute
+import windows_processes
 from update_agentroute import ASSET, check_core, replace_asset
 
 
@@ -30,7 +31,10 @@ OPENAI_RULE = "OpenAI · fixed node · domains"
 DESKTOP_RULES = {"Desktop listener · fixed TCP", "Desktop listener · block UDP"}
 WEBRTC_RULES = {"WebRTC Guard · STUN/TURN ports", "WebRTC Guard · domain keywords",
                 "Existing preference · block UDP/443"}
-SERVICE_RULES = {CLAUDE_RULE, OPENAI_RULE}
+SERVICE_KEYS = {"claude": CLAUDE_RULE, "gpt": OPENAI_RULE,
+                "antigravity": "Antigravity · fixed node · domains",
+                "gemini": "Gemini · fixed node · domains", "muse": "Meta Muse · fixed node · domains"}
+SERVICE_RULES = set(SERVICE_KEYS.values())
 DOMESTIC_RULES = {"Perfect Rules · China domain", "Perfect Rules · China IP", "AgentRoute · CN IP"}
 MANAGED_PUBLIC_RULES = DOMESTIC_RULES | {
     "Perfect Rules · AI", "Perfect Rules · ads", "Perfect Rules · YouTube", "Microsoft Store · content",
@@ -50,7 +54,7 @@ STORE_ACTIONS = ("store-loopback-enable", "store-loopback-remove")
 TUN_GUARD_ACTIONS = ("tun-enable", "tun-upgrade", "tun-rebind", "tun-lock", "tun-restore", "tun-report")
 DOMESTIC_ACTIONS = ("cn-enable", "cn-disable")
 ACTIONS = ("replace-socks", "install", "restore", "update", "guard-install", "guard-restore", "ipv6-disable", "ipv6-restore", "residential",
-           "reset-assistant", *DESKTOP_PORT_ACTIONS, *TUN_GUARD_ACTIONS, *DOMESTIC_ACTIONS, *STORE_ACTIONS)
+           "reset-assistant", "restore-snapshot", *DESKTOP_PORT_ACTIONS, *TUN_GUARD_ACTIONS, *DOMESTIC_ACTIONS, *STORE_ACTIONS)
 STOCK = {
     ("block", "443", "udp", (), ()),
     ("direct", "", "", ("geoip:private",), ()),
@@ -73,11 +77,6 @@ PRESET_RULES = {
 }
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 FROZEN = bool(getattr(sys, "frozen", False))
-FIND_V2RAYN = (
-    "$session = (Get-Process -Id $PID).SessionId; "
-    "$p = @(Get-Process -Name v2rayN -ErrorAction SilentlyContinue | "
-    "Where-Object { $_.SessionId -eq $session }); "
-)
 
 
 class AssetPermissionError(PermissionError):
@@ -86,6 +85,10 @@ class AssetPermissionError(PermissionError):
 
 class ClientNotRunning(ValueError):
     pass
+
+
+class ClientLookupError(RuntimeError):
+    """Client state unknown. Never treat a failed lookup as an absent proxy."""
 
 
 def settings_directory():
@@ -120,33 +123,45 @@ def select_client(executable):
     (directory / "client.txt").write_text(str(path), encoding="utf-8")
 
 
+def _client_snapshot():
+    records = []
+    for pid, _ in windows_processes.session_processes({"v2rayN.exe"}):
+        try:
+            path = process_path(pid)
+        except PermissionError:
+            path = None
+        if path is not None and path.name.casefold() != "v2rayn.exe":
+            raise OSError("进程已更换")
+        records.append((path, pid))
+    return records
+
+
 def running_client():
-    records = json.loads(powershell(
-        FIND_V2RAYN +
-        "ConvertTo-Json -Compress -InputObject @($p | ForEach-Object { @{exe=$_.Path;pid=$_.Id} })",
-        timeout=9,
-    ))
-    if not records:
-        suffix = "。已记录你选择的客户端路径" if selected_client() else ""
-        raise ClientNotRunning(f"当前 Windows 会话未发现 v2rayN.exe 进程{suffix}。请启动桌面客户端。")
-    for item in records:
-        if not item["exe"]:
-            try:
-                item["exe"] = str(process_path(item["pid"]))
-            except OSError:
-                continue
+    try:
+        records = _client_snapshot()
+    except OSError:
+        # A process may exit between the snapshot and the path lookup.
+        time.sleep(0.15)
+        try:
+            records = _client_snapshot()
+        except OSError as error:
+            raise ClientLookupError("Windows 暂时无法读取 v2rayN 进程，请稍后重新检测。") from error
+        if not records:
+            raise ClientLookupError("v2rayN 进程状态正在变化，请稍后重新检测。")
     preferred = selected_client()
+    if not records:
+        suffix = "。已记录你选择的客户端路径" if preferred else ""
+        raise ClientNotRunning(f"当前 Windows 会话未发现 v2rayN.exe 进程{suffix}。请启动桌面客户端。")
     if len(records) > 1:
-        records = [item for item in records if preferred and item["exe"] and Path(item["exe"]) == preferred]
+        records = [item for item in records if preferred and item[0] == preferred]
         if len(records) != 1:
             raise ValueError("检测到多个 v2rayN 实例。请在面板中选择要操作的客户端。")
-    found = records[0]
-    if not found["exe"]:
+    executable, pid = records[0]
+    if executable is None:
         raise PermissionError("发现 v2rayN 进程，但 Windows 拒绝读取路径。请以管理员身份启动助手后重试。")
-    executable = Path(found["exe"])
     if preferred and executable != preferred:
         raise ValueError("已选择的客户端尚未运行。请启动它，或重新选择当前运行的 v2rayN.exe。")
-    return executable, found["pid"]
+    return executable, pid
 
 
 def client_version(executable):
@@ -333,7 +348,7 @@ def run_action(mode, elevated_child, receipt=None):
             raise ValueError("请从 CC Assistant 选择要保护的程序。")
         targets = json.loads(receipt.with_name("targets.json").read_bytes())
         return True, desktop_guard.install(targets)
-    if mode not in ("replace-socks", "install", "restore", "update", "residential", *DESKTOP_PORT_ACTIONS):
+    if mode not in ("replace-socks", "install", "restore", "restore-snapshot", "update", "residential", *DESKTOP_PORT_ACTIONS):
         raise ValueError("Choose an operation in the application window.")
     if not process_is_elevated(os.getpid()):
         if elevated_child:
@@ -353,11 +368,22 @@ def run_action(mode, elevated_child, receipt=None):
     exe, pid = current_app()
     require_profile_schema(exe.parent)
     try:
-        if mode in ("install", "restore"):
+        if mode in ("install", "restore", "restore-snapshot"):
             import domestic_direct
 
             if domestic_direct.read_state() is not None:
                 raise ValueError("请先在「公网防护」关闭国内直连，再重新下发或回滚 AgentRoute。")
+        if mode == "restore-snapshot":
+            import route_review
+            if receipt is None:
+                raise ValueError("请从规则维护中选择快照。")
+            return True, route_review.restore(exe, pid, json.loads(receipt.with_name("targets.json").read_bytes()))
+        if mode == "install" and receipt is not None:
+            preview_file = receipt.with_name("targets.json")
+            if preview_file.is_file():
+                token = json.loads(preview_file.read_bytes())
+                if isinstance(token, str):
+                    return True, apply(mode, preview_token=token) or ""
         if mode in DESKTOP_PORT_ACTIONS:
             import desktop_port
 
@@ -374,7 +400,10 @@ def run_action(mode, elevated_child, receipt=None):
 
             if receipt is None:
                 raise ValueError("请在「路由出口」的「家宽出口设置」中填写住宅出口。")
-            specification = json.loads(receipt.with_name("targets.json").read_bytes())
+            import local_records
+            protected = receipt.with_name("targets.dpapi")
+            specification = json.loads(local_records.crypt(protected.read_bytes(), True)
+                                       if protected.is_file() else receipt.with_name("targets.json").read_bytes())
             return True, residential.add_to_v2rayn(exe, specification)
         return True, apply(mode) or ""
     except AssetPermissionError:
@@ -602,9 +631,9 @@ def routing_rules():
         additions = json.loads(raw)
     except (UnicodeError, ValueError) as error:
         raise ValueError("专项域名清单不是有效 JSON。") from error
-    if not isinstance(additions, dict) or set(additions) - {"claude", "gpt"}:
-        raise ValueError("专项域名清单只接受 claude 和 gpt 两项。")
-    for key, title in (("claude", CLAUDE_RULE), ("gpt", OPENAI_RULE)):
+    if not isinstance(additions, dict) or set(additions) - SERVICE_KEYS.keys():
+        raise ValueError("专项域名清单支持 " + "、".join(SERVICE_KEYS) + "。")
+    for key, title in SERVICE_KEYS.items():
         values = additions.get(key, [])
         if not isinstance(values, list) or len(values) > 128:
             raise ValueError(f"{key} 项必须是最多 128 条域名的列表。")
@@ -818,7 +847,7 @@ def disable_rule_updates(root, data_dir):
     )
 
 
-def apply(mode):
+def apply(mode, *, preview_token=None):
     exe, pid = current_app()
     root = exe.parent
     bin_dir = root / "bin"
@@ -881,11 +910,18 @@ def apply(mode):
                     or db.execute("SELECT Id FROM RoutingItem WHERE IsActive = 1").fetchone() != old):
                 raise ValueError("写入前 v2rayN 状态已变化，请重新检测。")
             prior_rules = db.execute("SELECT RuleSet, RuleNum FROM RoutingItem WHERE Id=?", (ROUTE_ID,)).fetchone()
+            import route_review
+            original = route_review.active(db)
             prior_fixed, created_nodes = None, []
             if source_tag == "proxy":
                 profiles = resolve_hops(db, selected, expected)
                 prior_fixed, created_nodes = save_fixed(db, profiles, expected)
             previous = install_route(db, rules)
+            merged = route_review.active(db)[1]
+            if preview_token is not None and route_review.preview_digest(root, current, original, merged) != preview_token:
+                raise ValueError("当前配置已与预览不同，已取消写入。请重新预览。")
+            if prior_rules and old["Id"] == ROUTE_ID:
+                route_review.checkpoint(root, prior_rules[0], merged)
             if not FROZEN:
                 for name in ("routing.json", "update_agentroute.py"):
                     shutil.copyfile(HERE / name, data_dir / name)
@@ -911,11 +947,10 @@ def apply(mode):
         wait_for_config(runtime, modified, installing, expected)
         if installing:
             config = json.loads(runtime.read_bytes())
-            domains = diagnostics.package_domains()
-            openai = diagnostics.package_domains(openai=True)
-            tag = diagnostics.fixed_route(config, domains)
-            samples = domains + openai + diagnostics.SERVICE_SAMPLES
-            if (not tag or diagnostics.fixed_route(config, openai) != tag
+            groups = diagnostics.service_groups()
+            tag = diagnostics.shared_fixed_route(config, groups)
+            samples = diagnostics.service_samples(groups)
+            if (not tag
                     or not diagnostics.strict_desktop_route(config, tag)
                     or diagnostics.check_route_matches(root, config, samples, tag) != len(samples)):
                 raise RuntimeError("固定域名或专用入口校验未通过。已恢复原路由，请核对自定义例外。")
@@ -930,6 +965,8 @@ def apply(mode):
                 if installing:
                     if prior_rules:
                         db.execute("UPDATE RoutingItem SET RuleSet=?, RuleNum=? WHERE Id=?", (*prior_rules, ROUTE_ID))
+                    else:
+                        db.execute("DELETE FROM RoutingItem WHERE Id=? AND IsActive=0", (ROUTE_ID,))
                     db.executemany("DELETE FROM ProfileItem WHERE IndexId = ?", ((key,) for key in created_nodes))
                     if prior_fixed:
                         write_profile(db, prior_fixed)
@@ -968,11 +1005,10 @@ def replace_socks(exe, pid, token):
     modified = runtime.stat().st_mtime_ns
     config = json.loads(runtime.read_bytes())
     selected = json.loads(gui.read_bytes())["IndexId"]
-    domains = diagnostics.package_domains()
-    gpt = diagnostics.package_domains(openai=True)
-    tag = diagnostics.fixed_route(config, domains)
-    if not tag or diagnostics.fixed_route(config, gpt) != tag:
-        raise ValueError("请先下发并启用 Claude 和 GPT 的 AgentRoute 规则。")
+    groups = diagnostics.service_groups()
+    tag = diagnostics.shared_fixed_route(config, groups)
+    if not tag:
+        raise ValueError("请先重新下发 AgentRoute，确保五项服务共用固定出口。")
     expected = outbound_path(config)
     if expected[-1][0] != "socks":
         raise ValueError("请选择要绑定的住宅 SOCKS5 节点。")
@@ -981,11 +1017,11 @@ def replace_socks(exe, pid, token):
     if binding_token((target, saved)) != token:
         raise ValueError("活动线路或固定出口已变化，请重新检测后再替换。")
     if target == saved:
-        return "Claude 和 GPT 已绑定当前住宅线路。"
+        return "五项服务已绑定当前住宅线路。"
 
     def verify_loaded(identity, *, check_current):
         loaded = json.loads(runtime.read_bytes())
-        if (diagnostics.fixed_route(loaded, domains) != tag or diagnostics.fixed_route(loaded, gpt) != tag
+        if (diagnostics.shared_fixed_route(loaded, groups) != tag
                 or diagnostics.route_identity(loaded, tag) != identity):
             raise RuntimeError("重载后固定规则、节点、认证或前置配置与预期不同。")
         if check_current and (json.loads(gui.read_bytes())["IndexId"] != selected
@@ -1030,7 +1066,7 @@ def replace_socks(exe, pid, token):
             except Exception as rollback:
                 raise RuntimeError("替换未通过核验。已写回旧固定节点，尚未确认运行配置恢复。请在 v2rayN 重启服务，再检查家宽出口设置。") from rollback
             raise RuntimeError("替换未通过重载核验。已恢复并核验旧绑定。请在 v2rayN 核对当前住宅节点、认证及前置，重启服务后重试。") from failure
-    return "已替换 Claude 和 GPT 固定出口，v2rayN 运行配置已核验。"
+    return "已替换五项服务的固定出口，v2rayN 运行配置已核验。"
 
 
 def finish_task(root, data_dir, installing):

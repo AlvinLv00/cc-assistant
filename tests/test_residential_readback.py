@@ -23,8 +23,8 @@ def fixture(active_password, bound_password):
             {"address": "home.example", "port": 1080, "users": [{"user": "hidden-user", "pass": password}]}]}}
 
     return {"outbounds": [socks("proxy", active_password), socks(TAG, bound_password)],
-            "routing": {"rules": [{"domain": diagnostics.package_domains(openai=gpt), "outboundTag": TAG}
-                                  for gpt in (False, True)] +
+            "routing": {"rules": [{"domain": group, "outboundTag": TAG}
+                                  for group in diagnostics.service_groups().values()] +
                                  [{"domain": [f"ext:{oneclick.ASSET}:test"], "outboundTag": "proxy"}]}}
 
 
@@ -184,7 +184,7 @@ class ResidentialReadbackTests(unittest.TestCase):
         app.render_binding(reading)
         self.assertEqual(app.residential_replace.winfo_parent(), app.residential_status.winfo_parent())
         self.assertEqual(app.residential_replace.winfo_manager(), "pack")
-        for label in ("当前线路", "Claude / GPT 固定", "待手动绑定", "固定出口最近实测"):
+        for label in ("当前线路", "五项服务固定出口", "待手动绑定", "固定出口最近实测"):
             self.assertIn(label, app.residential_status.cget("text"))
         with patch.object(app, "change") as change:
             app.residential_replace.invoke()

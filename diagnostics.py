@@ -32,7 +32,11 @@ PROBE_ERRORS = {7: "无法连接本地检测入站", 22: "检测服务返回 HTT
 CLAUDE_SAMPLES = ["full:" + host for host in domain_audit.CORE_HOSTS]
 OPENAI_SAMPLES = ["full:api.openai.com", "full:auth.openai.com", "full:desktop.chat.openai.com",
                   "full:ws.chatgpt.com", "full:files.oaiusercontent.com", "full:cdn.oaistatic.com"]
-SERVICE_SAMPLES = CLAUDE_SAMPLES + OPENAI_SAMPLES
+GROUP_SAMPLES = {"claude": CLAUDE_SAMPLES, "gpt": OPENAI_SAMPLES,
+                 "antigravity": ["full:antigravity.google", "full:cloudcode-pa.googleapis.com"],
+                 "gemini": ["full:gemini.google.com", "full:generativelanguage.googleapis.com"],
+                 "muse": ["full:www.muse.ai", "full:api.meta.ai", "full:dev.meta.ai"]}
+SERVICE_SAMPLES = [sample for group in GROUP_SAMPLES.values() for sample in group]
 PUBLIC_SAMPLES = ["full:www.gstatic.com", "full:fonts.gstatic.com", "full:accounts.google.com",
                   "full:myaccount.google.com", "full:mail.google.com", "full:lh3.googleusercontent.com"]
 ROWS = ("代理客户端", "本地代理", "当前线路", "Windows 系统代理", "Xray DNS 配置",
@@ -63,6 +67,26 @@ def package_domains(*, openai=False):
     return next(rule["domain"] for rule in oneclick.routing_rules() if rule["remarks"] == title)
 
 
+def service_groups():
+    rules = {rule["remarks"]: rule["domain"] for rule in oneclick.routing_rules()
+             if rule["remarks"] in oneclick.SERVICE_RULES and rule.get("enabled") and rule.get("domain")}
+    return {key: rules[title] for key, title in oneclick.SERVICE_KEYS.items()}
+
+
+def all_service_domains():
+    return list(dict.fromkeys(entry for group in service_groups().values() for entry in group))
+
+
+def service_samples(groups):
+    return ["full:" + host for host in sample_hosts(
+        [entry for group in groups.values() for entry in group] + SERVICE_SAMPLES)]
+
+
+def shared_fixed_route(config, groups):
+    tags = {fixed_route(config, entries) for entries in groups.values()}
+    return tags.pop() if len(tags) == 1 else None
+
+
 def recent_rejected_domains(*, desktop_only=False):
     root, config = active_runtime()
     access = (config.get("log") or {}).get("access")
@@ -80,7 +104,7 @@ def recent_rejected_domains(*, desktop_only=False):
     except OSError:
         return "无法读取 Xray 访问日志，请核对文件位置和权限。", ()
     blocked = {row.get("tag") for row in config.get("outbounds", []) if row.get("protocol") in {"blackhole", "block"}}
-    protected = package_domains() + package_domains(openai=True)
+    protected = all_service_domains()
     seen = {}
     for line in reversed(data.splitlines()):
         entry = domain_audit.access_entry(line)
@@ -229,21 +253,23 @@ def rule_installation(root, config, *, listening):
         return "未验证", "无法读取 v2rayN 路由记录。", "quiet"
     if not item:
         return "未下发", "v2rayN 尚无 AgentRoute 路由配置。", "bad"
-    expected = set(package_domains())
-    present = isinstance(rules, list) and any(rule.get("Enabled", rule.get("enabled")) is not False
-                  and signature[0] == oneclick.FIXED and set(signature[4]) == expected
-                  for rule in rules if isinstance(rule, dict)
-                  for signature in (oneclick.route_signature(rule),))
-    if not present:
-        return "不完整", "AgentRoute 已写入，Claude 固定规则缺失或已停用。", "bad"
+    groups = service_groups()
+    installed = [frozenset(signature[4]) for rule in rules if isinstance(rule, dict)
+                 and rule.get("Enabled", rule.get("enabled")) is not False
+                 for signature in (oneclick.route_signature(rule),) if signature[0] == oneclick.FIXED
+                 ] if isinstance(rules, list) else []
+    missing = [oneclick.SERVICE_KEYS[key].split(" · ")[0] for key, entries in groups.items()
+               if installed.count(frozenset(entries)) != 1]
+    if missing:
+        return "不完整", "请重新下发 AgentRoute，需更新或核对固定规则的服务有 " + "、".join(missing) + "。", "bad"
     if not item[0]:
         return "已下发未启用", "规则已写入。在 v2rayN 主界面的路由下拉框选 AgentRoute - Xray 后重新检查。", "warn"
-    tag = fixed_route(config, expected)
+    tag = shared_fixed_route(config, groups)
     if not tag or not any(outbound.get("tag") == tag for outbound in config.get("outbounds", [])):
         return "已写入待载入", "v2rayN 已选中 AgentRoute，Xray 运行配置尚缺固定路由或专用出站。", "bad"
     if not listening:
         return "已生成未运行", "Xray 运行配置已生成固定路由，本地入站尚未监听。", "bad"
-    return "已下发并载入", f"v2rayN 已启用，Xray 运行配置含 {len(expected)} 个 Claude 域名和固定出站。", "good"
+    return "已下发并载入", "Claude、GPT、Antigravity、Gemini 和 Meta Muse 已载入同一固定出站。", "good"
 
 
 def xray(root):
@@ -381,7 +407,7 @@ def inspect_base():
             report["规则文件"] = ("已下载", "点击「下发 AgentRoute」启用已校验的规则。", "good")
         else:
             report["规则文件"] = ("待应用", "可以在「规则维护与客户端」点「更新规则库」下载规则。", "quiet")
-        report["Claude 固定路由"] = ("待应用", "Claude 和 OpenAI 域名将绑定到所选节点或链路。", "warn")
+        report["Claude 固定路由"] = ("待应用", "Claude、GPT、Antigravity、Gemini 和 Meta Muse 将共用固定出口。", "warn")
         return report, can_apply, can_restore, None, writable
 
     report["规则文件"] = ("检查中", "正在检查 AgentRoute 数据。", "quiet")
@@ -419,32 +445,34 @@ def inspect_managed(root, config):
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
             report["规则文件"] = ("待升级", "Xray 可加载规则。普通公网样本尚未完成核验。", "warn")
     valid = report["规则文件"][0] in {"通过", "待升级"}
-    domains = package_domains()
+    groups = service_groups()
+    domains = groups["claude"]
     tag = fixed_route(config, domains)
     if not tag:
         report["Claude 固定路由"] = ("异常", f"未找到匹配当前 {len(domains)} 条 Claude 规则的固定出站。请核对运行配置。", "warn")
         return report
     try:
         path = oneclick.outbound_path(config, tag)
-        openai = package_domains(openai=True)
-        desktop_loaded = fixed_route(config, openai) == tag
-        claude_hosts = sample_hosts(domains + CLAUDE_SAMPLES)
-        openai_hosts = sample_hosts(openai + OPENAI_SAMPLES) if desktop_loaded else []
-        matches = simulate_routes(root, config, claude_hosts + openai_hosts) if valid else {}
+        hosts = {key: sample_hosts(entries + GROUP_SAMPLES[key]) for key, entries in groups.items()}
+        claude_hosts = hosts["claude"]
+        matches = simulate_routes(root, config, sample_hosts(service_samples(groups))) if valid else {}
         hits = sum(matches[h] == tag for h in claude_hosts) if valid else None
-        openai_hits = sum(matches[h] == tag for h in openai_hosts) if valid and desktop_loaded else None
         total = len(claude_hosts)
         detail = describe_front(path)
         if hits == total:
             detail = f"本地模拟 Claude {hits}/{total} · {detail}"
-            if not desktop_loaded:
-                report["Claude 固定路由"] = ("待升级", f"{detail}。重新应用可添加 OpenAI 域名。", "warn")
-                return report
-            openai_total = len(openai_hosts)
-            if openai_hits != openai_total:
-                report["Claude 固定路由"] = ("有差异", f"{detail} · OpenAI {openai_hits}/{openai_total}。请核对自定义例外。", "warn")
-                return report
-            detail = f"{detail} · OpenAI {openai_hits}/{openai_total}"
+            for key, entries in groups.items():
+                if key == "claude":
+                    continue
+                name = oneclick.SERVICE_KEYS[key].split(" · ")[0]
+                if fixed_route(config, entries) != tag:
+                    report["Claude 固定路由"] = ("待升级", f"{name} 未绑定同一出口，请重新下发 AgentRoute。", "warn")
+                    return report
+                wrong = [h for h in hosts[key] if matches.get(h) != tag]
+                if wrong:
+                    report["Claude 固定路由"] = ("有差异", f"{name} 的 {wrong[0]} 未命中固定出口，请核对例外。", "warn")
+                    return report
+                detail += f" · {name} {len(hosts[key])}/{len(hosts[key])}"
             if route_identity(config, tag) == route_identity(config, "proxy"):
                 report["Claude 固定路由"] = ("匹配通过", detail, "good")
             elif socks_binding_pending(config):
@@ -499,9 +527,9 @@ def binding_endpoint(identity):
 
 
 def binding_reading(root, config, path, managed):
-    tag = fixed_route(config, package_domains()) if managed else None
+    tag = shared_fixed_route(config, service_groups()) if managed else None
     fixed = route_identity(config, tag) if tag else ()
-    shared = bool(tag and fixed_route(config, package_domains(openai=True)) == tag)
+    shared = bool(tag)
     current = binding_endpoint(path)
     bound = binding_endpoint(fixed) if shared else ("未共同绑定" if managed else "未启用")
     signature = oneclick.binding_token((path, fixed))
@@ -529,6 +557,9 @@ def binding_reading(root, config, path, managed):
 def live_state():
     try:
         root, config = active_runtime()
+    except oneclick.ClientLookupError:
+        # An unreadable snapshot is not evidence of a route change.
+        return None
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
         return "代理未就绪", "线路待确认", "路由未验证", BindingReading()
     try:
@@ -616,15 +647,31 @@ def check_route_matches(root, config, domains, expected_tag):
 
 def audit_claude_domains():
     root, config = active_runtime()
-    domains = package_domains()
+    groups = service_groups()
+    domains = groups["claude"]
     fixed = fixed_route(config, domains)
     extra = [h for h in sample_hosts(domains) if h not in domain_audit.CORE_HOSTS]
-    hosts = domain_audit.CORE_HOSTS + domain_audit.SHARED_HOSTS + tuple(extra)
+    hosts = sample_hosts(service_samples(groups)) + list(domain_audit.SHARED_HOSTS)
     matches = simulate_routes(root, config, hosts)
-    if active_runtime() != (root, config):
+    if active_runtime() != (root, config) or service_groups() != groups:
         raise ValueError("核验期间代理配置发生变化，请重新核验。")
     protocols = {item["tag"]: item["protocol"] for item in config["outbounds"]}
-    return domain_audit.report(matches, fixed, protocols, local_socket(config)[2], extra), ()
+    if protocols.get(fixed, "") in NON_PROXY_PROTOCOLS or fixed not in protocols:
+        fixed = None
+    summary = ["五项服务 · 本机 Xray 路由模拟"]
+    for key, entries in groups.items():
+        name = oneclick.SERVICE_KEYS[key].split(" · ")[0]
+        samples = sample_hosts(entries + GROUP_SAMPLES[key])
+        wrong = [host for host in samples if not fixed or matches.get(host) != fixed]
+        if not fixed or fixed_route(config, entries) != fixed:
+            summary.append(f"{name}    固定规则未匹配，请重新下发 AgentRoute")
+        else:
+            summary.append(f"{name}    {len(samples) - len(wrong)}/{len(samples)} 命中固定出口")
+            if wrong:
+                summary.append("未命中    " + "、".join(wrong))
+    summary.extend(["", "Claude 域名与共享依赖",
+                    domain_audit.report(matches, fixed, protocols, local_socket(config)[2], extra)])
+    return "\n".join(summary), ()
 
 
 def simulate_routes(root, config, hosts):
@@ -730,6 +777,8 @@ def probe_exits():
     runtime = configured_exit_runtime()
     if runtime is None:
         service, address, country, zone = probe_windows_exit(families=True)
+        if configured_exit_runtime() is not None:
+            raise ValueError("检测期间已切换到代理，已丢弃旧出口样本。")
         return [(f"{service} · {address}", country, zone, True)]
     root, config, managed = runtime
     if not oneclick.listener_ready(config):
@@ -748,14 +797,20 @@ def probe_exits():
             return f"{label} · 运行配置未加载固定出站", "", "", False
         try:
             service, address, country, zone = probe_route_ip(root, config, tag, label, families=True)
+        except subprocess.TimeoutExpired:
+            return f"{label} · 出口检测超时，请稍后重新检测。", "", "", False
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
             return f"{label} · {error}", "", "", False
         return f"{service} · {address}", country, zone, True
 
     if len(paths) == 1:
-        return [check(paths[0])]
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        return list(workers.map(check, paths))
+        rows = [check(paths[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            rows = list(workers.map(check, paths))
+    if configured_exit_runtime() != runtime:
+        raise ValueError("检测期间线路发生变化，已丢弃旧出口样本。")
+    return rows
 
 
 def geo_text(data, *keys):
@@ -908,7 +963,10 @@ def run_change(mode, targets=None):
     with tempfile.TemporaryDirectory(prefix="agentroute-action-") as folder:
         receipt = Path(folder) / "result.json"
         receipt.touch(exist_ok=False)
-        if targets is not None:
+        if mode == "residential" and targets is not None:
+            import local_records
+            receipt.with_name("targets.dpapi").write_bytes(local_records.crypt(json.dumps(targets).encode()))
+        elif targets is not None:
             receipt.with_name("targets.json").write_text(json.dumps(targets), encoding="utf-8")
         env = os.environ.copy()
         if oneclick.FROZEN:

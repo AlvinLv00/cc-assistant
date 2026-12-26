@@ -13,6 +13,8 @@ CORE = {
     "网页和桌面": ("a.claude.ai", "assets.claude.ai", "s-cdn.anthropic.com",
                    "assets-proxy.anthropic.com", "claude.app"),
     "更新和文档": ("downloads.claude.ai", "code.claude.com"),
+    "遥测与错误上报": ("statsig.anthropic.com", "http-intake.logs.us5.datadoghq.com",
+                      "browser-intake-us5-datadoghq.com", "o1158394.ingest.us.sentry.io"),
     "扩展和内容": ("mcp-proxy.anthropic.com", "bridge.claudeusercontent.com",
                    "sample.frame.claudeusercontent.com", "sample.claudemcpcontent.com",
                    "sample.livepreview.claude.ai", "sample.livepreview.claude.app"),

@@ -45,6 +45,17 @@
       "domain:claudeusercontent.com",
       "domain:claude.app",
       "domain:claudemcpcontent.com",
+      "domain:claudemcpclient.com",
+      "domain:claudepages.dev",
+      "domain:claude.dev",
+      "domain:claude.new",
+      "domain:claude.site",
+      "domain:claudeacademy.com",
+      "domain:claudestudio.com",
+      "domain:anthropic.team",
+      "domain:antspace.dev",
+      "domain:ant.dev",
+      "full:servd-anthropic-website.b-cdn.net",
       "domain:clau.de",
       "full:api-iam.intercom.io",
       "full:nexus-websocket-a.intercom.io",
@@ -53,6 +64,7 @@
       "full:browser-intake-us5-datadoghq.com",
       "full:r.stripe.com",
       "full:us.sentry.io",
+      "full:o1158394.ingest.us.sentry.io",
       "domain:siftscience.com",
       "full:fcmtoken.googleapis.com"
     ],
@@ -71,6 +83,63 @@
       "full:o207216.ingest.sentry.io",
       "full:o33249.ingest.sentry.io",
       "full:rum.browser-intake-datadoghq.com"
+    ],
+    "outboundTag": "AgentRoute-Claude-Fixed"
+  },
+  {
+    "remarks": "Antigravity · fixed node · domains",
+    "enabled": true,
+    "domain": [
+      "domain:antigravity.google",
+      "domain:antigravity.google.com",
+      "full:businessaicode.googleapis.com",
+      "full:businessaicode.us.rep.googleapis.com",
+      "full:businessaicode.eu.rep.googleapis.com",
+      "full:businessaicode.mtls.googleapis.com",
+      "full:cloudcode-pa.googleapis.com",
+      "full:daily-cloudcode-pa.googleapis.com",
+      "full:aicode.googleapis.com",
+      "full:antigravity-hub-auto-updater-974169037036.us-central1.run.app",
+      "full:antigravity-cli-auto-updater-974169037036.us-central1.run.app"
+    ],
+    "outboundTag": "AgentRoute-Claude-Fixed"
+  },
+  {
+    "remarks": "Gemini · fixed node · domains",
+    "enabled": true,
+    "domain": [
+      "domain:gemini.google.com",
+      "domain:gemini.google",
+      "domain:gemini.gstatic.com",
+      "domain:aistudio.google.com",
+      "domain:ai.studio",
+      "domain:makersuite.google.com",
+      "domain:bard.google.com",
+      "full:ai.google.dev",
+      "full:generativelanguage.googleapis.com",
+      "full:cloudaicompanion.googleapis.com",
+      "full:robinfrontend-pa.googleapis.com",
+      "full:geminiweb-pa.clients.google.com",
+      "full:geminiweb-pa.clients6.google.com",
+      "full:alkalicore-pa.clients.google.com",
+      "full:alkalicore-pa.clients6.google.com",
+      "full:alkalimakersuite-pa.clients.google.com",
+      "full:alkalimakersuite-pa.clients6.google.com",
+      "full:webchannel-alkalimakersuite-pa.clients.google.com",
+      "full:webchannel-alkalimakersuite-pa.clients6.google.com",
+      "full:appsgenaiserver-pa.clients.google.com",
+      "full:appsgenaiserver-pa.clients6.google.com",
+      "full:appsgenaiserver-pa.googleapis.com"
+    ],
+    "outboundTag": "AgentRoute-Claude-Fixed"
+  },
+  {
+    "remarks": "Meta Muse · fixed node · domains",
+    "enabled": true,
+    "domain": [
+      "domain:muse.ai",
+      "domain:meta.ai",
+      "full:ai.meta.com"
     ],
     "outboundTag": "AgentRoute-Claude-Fixed"
   },

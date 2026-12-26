@@ -208,6 +208,9 @@ def residential_form(parent, add_profile, lookup_profile=None, is_busy=None):
         add_profile(spec, feedback)
 
     if add_profile:
+        import assistant_dialogs
+        ttk.Button(box, text="家宽档案", command=lambda: assistant_dialogs.profiles(
+            dialog, inputs, mode, get_data)).grid(row=0, column=1, sticky="e")
         add_button = ttk.Button(buttons, text="检测并添加到 v2rayN", command=apply, style="Primary.TButton")
         add_button.pack(anchor="w", pady=(3, 0))
         ttk.Label(buttons, text="连通性通过后才写入节点。").pack(anchor="w", pady=(2, 7))

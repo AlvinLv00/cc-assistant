@@ -80,7 +80,8 @@ class DomesticDirectTests(unittest.TestCase):
             self.assertEqual(updated[index]["port"], "443")
             self.assertEqual(updated[index - 1].get("outboundTag") == direct.NODE, False)
             self.assertIn(updated[index+1]["remarks"], direct.RULE_NAMES)
-        self.assertGreater(indices[0], next(i for i, r in enumerate(updated) if r.get("remarks") == oneclick.OPENAI_RULE))
+        for title in oneclick.SERVICE_RULES:
+            self.assertGreater(indices[0], next(i for i, r in enumerate(updated) if r.get("remarks") == title))
 
     def test_reads_bundled_domestic_ranges(self):
         networks = direct.domestic_networks(oneclick.HERE / oneclick.ASSET)

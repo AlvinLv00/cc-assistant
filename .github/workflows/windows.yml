@@ -1,0 +1,52 @@
+name: Windows build and tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packaging/wfp_guard/go.mod
+          cache-dependency-path: packaging/wfp_guard/go.sum
+      - run: python -m pip install PyInstaller==6.22.3 PyYAML==6.0.5
+      - run: go test -count=1 ./...
+        working-directory: packaging/wfp_guard
+      - run: go build -trimpath -o ../../cc-wfp-guard.exe .
+        working-directory: packaging/wfp_guard
+      - run: python -X utf8 -m unittest discover -s tests -v
+      - run: python packaging/build_windows.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-verified
+          path: dist/
+          if-no-files-found: error
+
+  provenance:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-verified
+          path: dist
+      - uses: actions/attest@v4
+        with:
+          subject-path: 'dist/**/*.exe'

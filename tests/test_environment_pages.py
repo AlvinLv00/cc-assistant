@@ -96,7 +96,7 @@ class EnvironmentPagesTests(unittest.TestCase):
         text = next(w for w in walk(dialog) if isinstance(w, tk.Text))
         with patch.object(diagnostics, "audit_claude_domains", return_value=("audit-result", ())), \
                 patch.object(diagnostics, "recent_rejected_domains", return_value=("拒绝", ("example.org",))):
-            for label, expected in (("核验 Claude 域名", "audit-result"), ("查看近期拒绝", "example.org"),
+            for label, expected in (("核验专项域名", "audit-result"), ("查看近期拒绝", "example.org"),
                                     ("规则清单", "模板规则顺序")):
                 buttons[label].invoke()
                 self.wait_for(lambda: expected in text.get("1.0", "end"))
@@ -242,7 +242,7 @@ class EnvironmentPagesTests(unittest.TestCase):
                            "US", "America/Los_Angeles", True),
                           ("Claude 固定线路 · 查询失败", "", "", False)])
         first, second = [item[0] for item in app.exit_metrics]
-        self.assertEqual(first.score_button["text"], "IP 评分 100")
+        self.assertEqual(first.score_button["text"], "IP 匹配 100")
         self.assertEqual(second.score_button["text"], "IP 待评分")
         app.environment.update(region="US", systemZone="Pacific Standard Time", systemLanguage="en-US",
                                browserZone="America/Los_Angeles", browserLanguage="en-US",

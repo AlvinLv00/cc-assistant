@@ -8,31 +8,34 @@
 | --- | --- |
 | 桌面专用入口的 TCP、UDP | TCP 只走固定节点；UDP 阻断 |
 | WebRTC 端口、WebRTC 域名、UDP/443 | 阻断；UDP/443 沿用原设置 |
-| Claude、GPT / OpenAI | 各自域名列表匹配同一个固定出站，固定出站失败即报错 |
+| Claude、GPT、Antigravity、Gemini、Meta Muse | 各自域名列表匹配同一个固定出站，固定出站失败即报错 |
 | 内网 IP、内网域名 | 直连 |
 | Google、Gmail 和网页资源 | 走当前活动代理，优先于通用地理分类。 |
 | 国内域名、国内 IP 和上游直连类别 | 按 1.5.30 的分流规则直连。 |
 | 广告和上游阻断类别 | 依照原有分类阻断。 |
-| 其他海外网站与通用 AI 分类 | 走当前活动代理。Claude 和 GPT 域名规则优先。 |
+| 其他海外网站与通用 AI 分类 | 走当前活动代理。五组专项规则优先。 |
 
-v2rayN 下发时保留节点、订阅和用户例外。桌面专用入口、WebRTC/UDP 防护和 Claude/GPT 固定规则排在普通用户例外与兜底之前。其他规则保留相对顺序。Clash / Mihomo、sing-box 和独立 Xray 文件下发会在所选配置顶部加入 Claude/GPT，然后保留该配置的原有规则。Clash / Mihomo 实际使用时需处于规则模式。其他客户端的原生语法、资源校验和运行态仍需逐一核对。
+v2rayN 下发时保留节点、订阅和用户例外。桌面专用入口、WebRTC/UDP 防护和 五组专项固定规则排在普通用户例外与兜底之前。其他规则保留相对顺序。Clash / Mihomo、sing-box 和独立 Xray 文件下发会在所选配置顶部加入五组专项规则，然后保留该配置的原有规则。Clash / Mihomo 实际使用时需处于规则模式。其他客户端的原生语法、资源校验和运行态仍需逐一核对。
 
-已有 v2rayN 配置需重新下发，才能恢复国内直连分类并加载 Google 代理规则。AgentRoute 公共数据继续按既有流程校验和更新。内置清单含 Claude 的 16 条和 GPT 的 9 条，`34.8.0.0/16` 已按约定排除。 [AgentRoute 上游索引](https://raw.githubusercontent.com/ryuu-restart/agent-route/release/index.json)
+已有 v2rayN 配置需重新下发，才能恢复国内直连分类并加载 Google 代理规则。AgentRoute 公共数据继续按既有流程校验和更新。内置清单含 Claude 28 条、GPT 9 条、Antigravity 11 条、Gemini 22 条和 Meta Muse 3 条，`34.8.0.0/16` 已按约定排除。 [AgentRoute 上游索引](https://raw.githubusercontent.com/ryuu-restart/agent-route/release/index.json)
 
 ## 新域名如何处理
 
-当前后缀规则已覆盖对应域名的新子域名。新增独立域名可以通过「路由出口 → AgentRoute 规则 → 编辑增补清单」添加。`full:` 精确匹配单个域名，`domain:` 匹配域名及其子域名。建议共享供应商使用经核对的精确域名。以下是格式示例，添加你已核实的域名后保存。重新下发前请选定想保留的固定节点或链路，v2rayN 下发会绑定当前活动线路。
+当前后缀规则已覆盖对应域名的新子域名。新增独立域名可以通过「路由出口 → AgentRoute 规则 → 编辑增补清单」添加。`full:` 精确匹配单个域名，`domain:` 匹配域名及其子域名。建议共享供应商使用经核对的精确域名。以下是格式示例，添加你已核实的域名后保存。已有固定 SOCKS5 的配置会保留原绑定。需要换线时，请在家宽出口设置中明确替换。
 
 ```json
 {
   "claude": ["full:claude-login.example.com"],
-  "gpt": ["full:gpt-login.example.com"]
+  "gpt": ["full:gpt-login.example.com"],
+  "antigravity": [],
+  "gemini": [],
+  "muse": []
 }
 ```
 
 增补会与内置列表合并并去重。无效格式会阻止下发，原运行配置继续有效。删除增补条目并重新下发可以撤回。AgentRoute 规则库可在助手手动更新，专项域名增补由本机维护。
 
-「核验 Claude 域名」使用当前 v2rayN 生成的 Xray 配置，在临时实例中把所有出站替换为 blackhole，保留原始标签和路由顺序。测试仅模拟本地 SOCKS 或 mixed 入站的 TCP/443 请求。结果不能代表 TUN、UDP、真实网页请求或远端服务器可用性。详见[域名审查与验收](Claude域名审查.md)。
+「核验专项域名」使用当前 v2rayN 生成的 Xray 配置，在临时实例中把所有出站替换为 blackhole，保留原始标签和路由顺序。测试仅模拟本地 SOCKS 或 mixed 入站的 TCP/443 请求。结果不能代表 TUN、UDP、真实网页请求或远端服务器可用性。详见[域名审查与验收](Claude域名审查.md)。
 
 「查看近期拒绝」从 Xray 访问日志末尾 64 KiB 读取明确命中阻断出站的域名。按当前专项清单内外分组，各显示最近 20 个域名及次数。历史记录可能早于本次配置，不能单凭日志判断应用归属。未启用日志、只记录 IP、TLS 超时或 Windows 过滤层拒绝都可能没有可识别的域名。开启通知后，周期检测仍只提示桌面专用入口新出现的清单外域名拒绝。
 
@@ -46,7 +49,7 @@ OpenAI 官方清单包含共享认证、支付、客服和安全验证域名。C
 
 需要保留 WebRTC 时，在拟用的固定代理链上独立核实 UDP 和 WebRTC 出口，再决定是否为已识别的 STUN/TURN 目的地设置例外。共享服务器会收到其他网站和应用的连接，域名或端口规则会一并影响这些连接。
 
-内置固定规则按官方说明补齐 Claude Code 的两个 Datadog 遥测主机，以及 ChatGPT 的两个 Sentry 主机和一个 Datadog 主机。共享供应商按完整主机名匹配。旧配置需重新下发或在专项增补清单中补上准确域名。 [Claude Code 网络配置](https://code.claude.com/docs/en/network-config) · [ChatGPT 网络要求](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)
+内置固定规则按官方说明补齐 Claude Code 的两个 Datadog 遥测主机、社区清单中的 Claude Sentry 主机，以及 ChatGPT 的两个 Sentry 主机和一个 Datadog 主机。共享供应商按完整主机名匹配。旧配置需重新下发或在专项增补清单中补上准确域名。 [Claude Code 网络配置](https://code.claude.com/docs/en/network-config) · [ChatGPT 网络要求](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)
 
 ## 全机防护与固定出口
 
@@ -80,4 +83,4 @@ Start-Process -FilePath '.\CC Assistant 1.5.34.exe' -ArgumentList '--operation',
 
 ## 国内公网直连
 
-启用全机 TUN 防护后，可单独开启「国内公网直连」。该试用功能在 AgentRoute 国内规则处加入受保护的本地出站。后台针对已核验的国内 IPv4 TCP/443 连接临时放行。系统路由、防护规则与运行文件发生异常时暂停。Claude 和 GPT 固定路由优先于国内直连规则。范围、恢复方法和管理员手动验收步骤见 [Windows 公网防护手动验收](Windows%20公网防护手动验收.md)。
+启用全机 TUN 防护后，可单独开启「国内公网直连」。该试用功能在 AgentRoute 国内规则处加入受保护的本地出站。后台针对已核验的国内 IPv4 TCP/443 连接临时放行。系统路由、防护规则与运行文件发生异常时暂停。五组专项固定路由优先于国内直连规则。范围、恢复方法和管理员手动验收步骤见 [Windows 公网防护手动验收](Windows%20公网防护手动验收.md)。

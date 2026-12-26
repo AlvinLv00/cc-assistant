@@ -33,11 +33,11 @@ class IPinfoTests(unittest.TestCase):
 
 class RoutingReadbackTests(unittest.TestCase):
     def test_rule_write_activation_runtime_and_listener_are_distinct(self):
-        domains = diagnostics.package_domains()
+        groups = diagnostics.service_groups()
         tag = f"root-proxy-{oneclick.FIXED}"
         config = {"outbounds": [{"tag": tag}],
-                  "routing": {"rules": [{"outboundTag": tag, "domain": domains}]}}
-        rule = {"OutboundTag": oneclick.FIXED, "Domain": domains, "Enabled": True}
+                  "routing": {"rules": [{"outboundTag": tag, "domain": items} for items in groups.values()]}}
+        rules = [{"OutboundTag": oneclick.FIXED, "Domain": items, "Enabled": True} for items in groups.values()]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "guiConfigs").mkdir()
@@ -45,14 +45,18 @@ class RoutingReadbackTests(unittest.TestCase):
                 db.execute("CREATE TABLE RoutingItem (Id TEXT, IsActive INTEGER, RuleSet TEXT)")
                 read = diagnostics.rule_installation
                 self.assertEqual(read(root, config, listening=True)[0], "未下发")
-                db.execute("INSERT INTO RoutingItem VALUES (?, 0, ?)", (oneclick.ROUTE_ID, json.dumps([rule])))
+                db.execute("INSERT INTO RoutingItem VALUES (?, 0, ?)", (oneclick.ROUTE_ID, json.dumps(rules[:2])))
+                self.assertIn("Gemini", read(root, config, listening=True)[1])
+                db.execute("UPDATE RoutingItem SET RuleSet = ?", (json.dumps(rules),))
                 self.assertEqual(read(root, config, listening=True)[0], "已下发未启用")
                 db.execute("UPDATE RoutingItem SET IsActive = 1")
                 self.assertEqual(read(root, {}, listening=True)[0], "已写入待载入")
                 self.assertEqual(read(root, config, listening=False)[0], "已生成未运行")
                 self.assertEqual(read(root, config, listening=True)[0], "已下发并载入")
-                rule["Enabled"] = False
-                db.execute("UPDATE RoutingItem SET RuleSet = ?", (json.dumps([rule]),))
+                config["routing"]["rules"][-1]["outboundTag"] = "proxy"
+                self.assertEqual(read(root, config, listening=True)[0], "已写入待载入")
+                rules[0]["Enabled"] = False
+                db.execute("UPDATE RoutingItem SET RuleSet = ?", (json.dumps(rules),))
                 self.assertEqual(read(root, config, listening=True)[0], "不完整")
             db.close()
 

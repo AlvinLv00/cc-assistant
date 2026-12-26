@@ -1,6 +1,7 @@
 """Windows diagnostics panel for the AgentRoute one-click package."""
 
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -12,6 +13,8 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 import webbrowser
 
 import app_inventory
+import assistant_dialogs
+import local_records
 import browser_privacy
 from copy_menu import CopyMenu
 import diagnostics
@@ -78,8 +81,11 @@ class Panel:
         self.scanning = False
         self.probing_ip = False
         self.ip_request_generation = None
+        self.ip_retry_generation = None
         self.scan_id = 0
         self.route_generation = 0
+        self.exit_rows = ()
+        self.manual_until = 0
         self.exit_status = ""
         self.last_probe_failed = None
         self.environment_id = 0
@@ -127,6 +133,7 @@ class Panel:
         self.styles()
         self.layout()
         app.protocol("WM_DELETE_WINDOW", self.prompt_close)
+        app.bind("<Destroy>", self.cancel_timers, add="+")
         app.after(90, self.consume)
         self.interface_changes = None
         self.next_protection_check = 0
@@ -142,7 +149,14 @@ class Panel:
             app.after(150, self.monitor)
             app.after(250, self.monitor_protection)
             app.after(450, self.scan_apps)
+            app.after(27000, self.profile_reminders)
             app.after(60000, self.background_checks)
+
+    def cancel_timers(self, event):
+        # A root owns its entire Tcl interpreter, including callbacks from destroyed children.
+        if event.widget is self.app:
+            for timer in self.app.tk.splitlist(self.app.tk.call("after", "info")):
+                self.app.tk.call("after", "cancel", timer)
 
     def styles(self):
         style = ttk.Style(self.app)
@@ -189,8 +203,11 @@ class Panel:
             navigation.columnconfigure(index, weight=1, uniform="navigation")
             self.navigation[title] = button
 
-        self.label(shell, f"v{theme.APP_VERSION} · Author: {theme.APP_AUTHOR}", color=MUTED).pack(
-            side="bottom", anchor="e", pady=(5, 0))
+        footer = tk.Frame(shell, bg=BG)
+        footer.pack(side="bottom", fill="x", pady=(5, 0))
+        self.label(footer, f"v{theme.APP_VERSION} · Author: {theme.APP_AUTHOR}", color=MUTED).pack(side="right")
+        tk.Button(footer, text="检查更新", relief="flat", cursor="hand2", bg=BG, fg=ACCENT,
+                  font=FONT, bd=0, command=lambda: assistant_dialogs.updates(self)).pack(side="right", padx=10)
         self.scroll = theme.ScrollBody(shell)
         self.scroll.pack(fill="both", expand=True)
         board = self.board = self.scroll.content
@@ -306,7 +323,7 @@ class Panel:
         self.route_actions = tk.Frame(toolbar, bg=toolbar["bg"])
         self.route_actions.pack(fill="x")
         self.apply_button = self.button(self.route_actions, "下发 AgentRoute", "play", lambda: proxy_profile_ui.open_dialog(
-            self.app, v2ray_apply=lambda: self.change("install"), v2ray_ready=self.can_apply), primary=True)
+            self.app, v2ray_apply=lambda: assistant_dialogs.preview(self), v2ray_ready=self.can_apply), primary=True)
         self.scan_button = self.button(self.route_actions, "检查当前配置", "refresh", self.verify_network)
         self.reset_button = self.button(self.route_actions, "一键恢复助手改动", "back", self.reset_configuration)
         self.apply_button.grid(row=0, column=0, sticky="w", padx=(0, 8))
@@ -324,6 +341,7 @@ class Panel:
                 ("rules", "查看规则", "copy", self.show_rules, "固定域名及规则顺序"),
                 ("update", "更新规则库", "refresh", lambda: self.change("update"), "下载并校验规则"),
                 ("restore", "回滚代理配置", "back", lambda: self.change("restore"), "恢复下发前的 v2rayN 路由"),
+                ("snapshot", "恢复规则快照", "back", lambda: assistant_dialogs.rollback(self), "仅撤销上次规则覆盖"),
             )),
             ("客户端与应用", (
                 ("client", "定位 v2rayN", "display", self.choose_client, "选择实际使用的客户端"),
@@ -412,7 +430,7 @@ class Panel:
         dialog.transient(self.app)
         card = theme.Card(dialog)
         card.pack(fill="both", expand=True, padx=14, pady=14)
-        self.heading(card.body, "stack", "Claude 和 GPT 专项规则")
+        self.heading(card.body, "stack", "五项服务的固定出口")
         for key in ("规则下发状态", "Claude 固定路由"):
             badge, detail = self.rows[key]
             state = badge.itemcget(badge.find_all()[-1], "text")
@@ -434,7 +452,7 @@ class Panel:
             rules = oneclick.routing_rules()
             domains = (f"{r['remarks']}\n" + "\n".join(r["domain"]) for r in rules
                        if r["remarks"] in oneclick.SERVICE_RULES)
-            listing = ("助手规则模板 · 含本地增补，生效情况请点「核验 Claude 域名」\n\n"
+            listing = ("以下五组共用固定出口，含本机增补。点击「核验专项域名」可查看 Claude 遥测命中情况。\n\n"
                        + "\n\n".join(domains) + "\n\n模板规则顺序\n" +
                        "\n".join(f"{i}. {r['remarks']} → {r['outboundTag']}" for i, r in enumerate(rules, 1)))
         except (OSError, ValueError) as error:
@@ -447,7 +465,7 @@ class Panel:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     with path.open("x", encoding="utf-8") as file:
-                        file.write('{\n  "claude": [],\n  "gpt": []\n}\n')
+                        file.write(json.dumps({key: [] for key in oneclick.SERVICE_KEYS}, indent=2) + "\n")
                 except FileExistsError:
                     pass
                 subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "System32" / "notepad.exe"), str(path)])
@@ -477,7 +495,7 @@ class Panel:
         self.label(card.body, "增补格式为 full:精确域名或 domain:域名后缀。保存后重新下发。", background=PAPER).pack(anchor="w")
         actions = tk.Frame(card.body, bg=PAPER)
         actions.pack(fill="x", pady=(8, 0))
-        audit = self.button(actions, "核验 Claude 域名", "shield", lambda: show(diagnostics.audit_claude_domains), primary=True)
+        audit = self.button(actions, "核验专项域名", "shield", lambda: show(diagnostics.audit_claude_domains), primary=True)
         audit.pack(side="left", padx=(0, 6))
         rejected = self.button(actions, "查看近期拒绝", "target", lambda: show(diagnostics.recent_rejected_domains))
         rejected.pack(side="left", padx=(0, 6))
@@ -518,7 +536,7 @@ class Panel:
         self.public_state = theme.Pill(heading)
         self.public_state.set("待检查", "quiet")
         self.public_state.pack(side="right", padx=(0, 8))
-        self.public = self.label(card.body, "启动后自动检测公网出口和 IP 评分。", background=PAPER, color=MUTED)
+        self.public = self.label(card.body, "启动后自动检测公网出口和 IP 匹配度。", background=PAPER, color=MUTED)
         self.public.configure(wraplength=340)
         self.public.pack(fill="x")
         self.exit_metrics = []
@@ -528,7 +546,7 @@ class Panel:
         self.binding_action = tk.Frame(card.body, bg=PAPER)
         self.bind_socks = self.button(self.binding_action, "替换为当前住宅出口", "refresh", self.replace_socks)
         self.bind_socks.pack(side="left")
-        self.binding_note = self.label(self.binding_action, "Claude / GPT 仍绑定另一条线路。", background=PAPER, color=MUTED)
+        self.binding_note = self.label(self.binding_action, "五项服务仍绑定另一条线路。", background=PAPER, color=MUTED)
         self.binding_note.pack(side="left", padx=6)
 
         tools = theme.Card(page)
@@ -540,6 +558,8 @@ class Panel:
         buttons = [sync, *(self.button(toolbar, label, glyph, lambda link=url: webbrowser.open(link))
                            for (label, url), glyph in zip(LINKS, ("globe", "database", "video")))]
         buttons.append(self.button(toolbar, "Microsoft Store 网络修复", "display", self.open_store_repair))
+        buttons.insert(0, self.button(toolbar, "网络诊断", "target", lambda: assistant_dialogs.diagnostic(self)))
+        buttons.insert(2, self.button(toolbar, "出口历史", "database", lambda: assistant_dialogs.history(self)))
         self.label(tools.body, "本机检测页回传当前配置档的 IP、DNS 和 WebRTC。第三方页面供独立复核。",
                    background=PAPER, color=MUTED).pack(anchor="w")
         theme.wrap_buttons(toolbar, buttons)
@@ -565,6 +585,7 @@ class Panel:
         self.submit(mode, lambda: diagnostics.run_change(mode))
 
     def paint_public(self, rows):
+        self.exit_rows = tuple(rows)
         self.exit_metrics.clear()
         for item in self.public_details.winfo_children():
             item.destroy()
@@ -1174,8 +1195,23 @@ class Panel:
         self.ipv6_feedback.pack(fill="x", pady=(5, 0))
         self.submit(mode, lambda: diagnostics.run_change(mode))
 
-    def invalidate_route(self):
+    def profile_reminders(self):
+        def finish(names, error):
+            if names:
+                self.notify("profile-expiry", True, "家宽档案即将到期或已过期",
+                            "请在家宽出口设置核对档案：" + "、".join(names[:3]))
+        assistant_dialogs.task(self, self.app, local_records.expiring, finish, scoped=False)
+
+    def advance_route(self):
         self.route_generation += 1
+        self.scan_id += 1
+        self.scanning = False
+        self.can_apply = self.can_restore = self.can_update = False
+        if not self.protection.working:
+            self.protection.generation += 1
+
+    def invalidate_route(self):
+        self.advance_route()
         self.live.update_check("shield", "当前路由待核验", "quiet")
         self.exit_status = "线路已变化，正在等待核验新的公网出口。"
         self.public_state.set("待复测", "quiet")
@@ -1189,16 +1225,24 @@ class Panel:
         self.show_environment()
 
     def monitor(self):
-        Thread(target=lambda: self.results.put(("monitor", diagnostics.live_state(), None)), daemon=True).start()
+        self.auxiliary("live-state", self.route_generation, diagnostics.live_state)
 
     def monitor_protection(self):
         now = monotonic()
+        previous = vars(self).get("_last_tick")
+        self._last_tick = now
+        if previous is not None and now - previous > 45:
+            self._resume_pending = True
         if not self.protection.working and not self.protection.polling:
             changed = self.interface_changes and self.interface_changes.ready(now)
-            if changed or now >= self.next_protection_check:
-                if changed:
+            resumed = vars(self).get("_resume_pending", False)
+            if resumed or changed or now >= self.next_protection_check:
+                if changed or resumed:
+                    self._resume_pending = False
                     self.invalidate_route()
-                    self.protection.event("Windows 网卡发生变化，已合并连续通知，正在只读复查本机状态。", source="网络事件")
+                    self.scan()
+                    reason = "检测到长时间暂停" if resumed else "Windows 网卡发生变化"
+                    self.protection.event(reason + "，正在只读复查本机状态。", source="网络事件")
                 self.protection.refresh()
                 self.next_protection_check = now + 15
         self.app.after(1000 if self.interface_changes else 15000, self.monitor_protection)
@@ -1379,13 +1423,15 @@ class Panel:
         if self.busy or self.protection.working:
             return
         self.busy = True
-        if name in ("install", "restore", "update", "reset-assistant", *DESKTOP_PORT_ACTIONS):
+        if name in ("install", "restore", "restore-snapshot", "update", "reset-assistant", *DESKTOP_PORT_ACTIONS):
             self.show_route_feedback(label)
         self.refresh_controls()
 
         def perform():
             try:
                 self.results.put((name, action(), None))
+            except subprocess.TimeoutExpired:
+                self.results.put((name, None, "本机操作超时，请检查当前状态后重试。"))
             except Exception as error:
                 message = str(error).splitlines()[0] if str(error) else "操作未完成"
                 self.results.put((name, None, message))
@@ -1449,6 +1495,11 @@ class Panel:
         def run():
             try:
                 self.results.put((kind, (generation, action()), None))
+            except oneclick.ClientLookupError as error:
+                key = "ip-lookup" if kind == "ip" else kind
+                self.results.put((key, (generation, None), str(error)))
+            except subprocess.TimeoutExpired:
+                self.results.put((kind, (generation, None), "本机检测超时，请稍后重新检测。"))
             except Exception as error:
                 message = str(error).splitlines()[0] if str(error) else "读取失败"
                 self.results.put((kind, (generation, None), message))
@@ -1526,12 +1577,12 @@ class Panel:
             "代理节点、订阅和备份会保留。恢复后，全机熔断会关闭，网络连接可能短暂中断。"
         )
         if messagebox.askyesno("一键恢复助手改动", scope, parent=self.app):
-            self.route_generation += 1
+            self.advance_route()
             self.submit("reset-assistant", lambda: diagnostics.run_change("reset-assistant"),
                         "正在恢复助手改动。请按 Windows 提示确认管理员权限。")
 
     def render_binding(self, reading):
-        self.residential_status.configure(text=f"当前线路　{reading.current}\nClaude / GPT 固定　{reading.bound}\n"
+        self.residential_status.configure(text=f"当前线路　{reading.current}\n五项服务固定出口　{reading.bound}\n"
                                               f"绑定状态　{reading.state}\n固定出口最近实测　{reading.measured}")
         if reading.token:
             self.residential_replace.pack(anchor="w", pady=(3, 0))
@@ -1544,10 +1595,10 @@ class Panel:
         self.change("replace-socks", self.monitor_state[3].token)
 
     def change(self, mode, token=None):
-        if self.busy:
+        if self.busy or self.protection.working:
             return
         if mode != "update":
-            self.route_generation += 1
+            self.advance_route()
             self.monitor_state = None
             self.render_binding(diagnostics.BindingReading(state="等待重载后回读"))
             self.exit_status = ""
@@ -1561,6 +1612,7 @@ class Panel:
             self.show_environment()
         descriptions = {"replace-socks": "正在替换固定出口并核对重载后的节点和认证。", "install": "正在检查当前线路、备份并应用配置。", "restore": "正在恢复原路由。",
                         "update": "正在下载并校验规则。如出现 Windows 权限确认，请在该窗口处理。"}
+        descriptions["restore-snapshot"] = "正在恢复并核验 AgentRoute 规则快照。"
         self.submit(mode, lambda: diagnostics.run_change(mode, token) if token else diagnostics.run_change(mode), descriptions[mode])
         if mode == "update":
             self.rule_update_started = monotonic()
@@ -1613,12 +1665,28 @@ class Panel:
         except Empty:
             self.app.after(90, self.consume)
             return
+        if name == "dialog-result":
+            (dialog, generation, callback), data = result
+            self.app.after(90, self.consume)
+            if dialog.winfo_exists():
+                if generation is not None and generation != self.route_generation:
+                    callback(None, "线路已变化，请重新检查。")
+                else:
+                    callback(data, error)
+            return
         if name == "store-loopback-read":
             repair, exempt = result
             if repair is self.store_repair and repair.window.winfo_exists():
                 repair.display(exempt, error, busy=self.busy or self.protection.working)
             self.app.after(90, self.consume)
             return
+        if name == "live-state":
+            generation, result = result
+            if generation != self.route_generation or self.busy or not result:
+                self.app.after(1500, self.monitor)
+                self.app.after(90, self.consume)
+                return
+            name = "monitor"
         if name == "monitor":
             changed = self.monitor_state is not None and self.monitor_state != result
             if changed:
@@ -1636,7 +1704,7 @@ class Panel:
                 self.notify("proxy", not service.startswith("监听正常"), "本地代理未就绪",
                             "连续检测未发现可用的 v2rayN 本地代理入口。", threshold=3)
                 self.notify("socks-binding", routing.endswith("待手动绑定"), "固定出口待手动绑定",
-                            "在「路由出口 → 家宽出口设置」点「替换为当前住宅出口」，更新 Claude 和 GPT 的绑定。")
+                            "在「路由出口 → 家宽出口设置」点「替换为当前住宅出口」，更新五项服务的绑定。")
                 if changed:
                     self.verify_network()
                 if self.ip_request_generation != self.route_generation:
@@ -1759,10 +1827,23 @@ class Panel:
                     })
             self.app.after(90, self.consume)
             return
-        if name == "ip":
+        if name in ("ip", "ip-lookup"):
             generation, data = result
             self.probing_ip = False
-            if generation == self.route_generation:
+            if generation == self.route_generation and name == "ip-lookup":
+                # Allow one resample after the monitor can read the client again.
+                retry = self.ip_retry_generation != generation
+                if retry:
+                    self.ip_retry_generation = generation
+                    self.ip_request_generation = None
+                self.exit_status = ("暂时无法确认 v2rayN 状态，读取恢复后将自动复测。" if retry else error)
+                self.public_state.set("待核验", "warn")
+                self.live.update_check("globe", "客户端待核验", "warn")
+                self.public.configure(text=self.exit_status, fg=COLORS["warn"])
+                self.environment.pop("exitCountry", None)
+                self.environment.pop("exitZone", None)
+            elif generation == self.route_generation:
+                self.ip_retry_generation = None
                 failed = bool(error or not data or not all(row[3] for row in data))
                 if failed != self.last_probe_failed:
                     if failed:
@@ -1779,7 +1860,21 @@ class Panel:
                     self.environment.pop("exitCountry", None)
                     self.environment.pop("exitZone", None)
                 else:
-                    summary, country, zone, _ = data[-1]
+                    summary, country, zone, _ = data[0]
+                    ips = local_records.exit_ips(data)
+                    if ips:
+                        manual = monotonic() < self.manual_until
+                        self.manual_until = 0
+                        def report_change(changed, failure):
+                            if failure:
+                                self.protection.event("本次出口历史未能保存。", source="出口诊断")
+                            elif changed:
+                                self.notify("exit-changed", False, "", "")
+                                self.notify("exit-changed", True, "公网出口发生变化",
+                                            "、".join(changed) + "线路已变化，可查看出口历史。")
+                            else:
+                                self.notify("exit-changed", False, "", "")
+                        assistant_dialogs.task(self, self.app, lambda: local_records.record(ips, manual), report_change)
                     self.exit_status = summary.split("\n", 1)[0]
                     state, tone = ipinfo_result.exit_status([row[1] if row[3] else None for row in data])
                     self.public_state.set(state, tone)
@@ -1861,17 +1956,20 @@ class Panel:
             return
         done = {"replace-socks": "已替换固定出口。", "install": "路由已下发并重载，请查看规则下发和命中状态。", "restore": "已恢复并重载原路由。",
                 "update": "规则检查和更新完成。"}
+        done["restore-snapshot"] = "已恢复规则快照。"
         if name in done:
+            if not error and name != "update":
+                self.manual_until = monotonic() + 120
             if name == "update":
                 self.rule_update_started = None
             if name == "replace-socks":
                 self.public.configure(text=error or result or done[name], fg=COLORS["warn"] if error else ACCENT)
                 if error:
                     messagebox.showerror("固定出口替换未完成", error, parent=self.app)
-            warning = error or (result and name not in ("update", "replace-socks"))
+            warning = error or (result and name not in ("update", "replace-socks", "restore-snapshot"))
             self.show_route_feedback(error or result or done[name], color=COLORS["warn"] if warning else ACCENT)
             self.notify("action", bool(error), "代理配置未完成", "请在「路由出口」查看操作结果。")
-            callback = self.verify_network if name in ("install", "restore", "replace-socks") and not error else self.scan
+            callback = self.verify_network if name in ("install", "restore", "replace-socks", "restore-snapshot") and not error else self.scan
             self.app.after(120, callback)
         self.refresh_controls()
         self.app.after(90, self.consume)

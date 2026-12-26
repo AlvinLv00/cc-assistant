@@ -1,8 +1,6 @@
 """Identify running Windows proxy clients without reading their credentials."""
 
-import json
-
-import oneclick
+import windows_processes
 
 
 CLIENTS = {
@@ -26,12 +24,9 @@ def identify(processes):
 
 
 def running_clients():
-    output = oneclick.powershell(
-        "$session = [Diagnostics.Process]::GetCurrentProcess().SessionId; "
-        "ConvertTo-Json -Compress -InputObject @(Get-Process | Where-Object SessionId -eq $session | "
-        "Select-Object -ExpandProperty ProcessName)", timeout=8,
-    )
-    running = identify(json.loads(output))
+    names = {alias + ".exe" for aliases in CLIENTS.values() for alias in aliases}
+    processes = windows_processes.session_processes(names)
+    running = identify(name for _, name in processes)
     note = "仅显示当前 Windows 会话的进程。Quantumult X 属 Apple 平台。"
     if not running:
         return "未发现", f"未发现支持识别的代理进程。{note}", "quiet"

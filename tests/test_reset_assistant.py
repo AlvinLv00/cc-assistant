@@ -36,7 +36,9 @@ class ResetAssistantTests(unittest.TestCase):
                 patch.object(environment_settings, "backup_path", return_value=root / "environment-backup.json"),
                 patch.object(environment_settings, "restore", return_value="环境已恢复") as env,
             ):
-                result = reset_assistant.run()
+                with patch.object(reset_assistant, "verify_restored", return_value=[]) as verify:
+                    result = reset_assistant.run()
+                    verify.assert_called_once()
             self.assertTrue(result["complete"], result)
             global_restore.assert_called_once_with("tun-restore")
             desktop_restore.assert_called_once_with()
@@ -59,7 +61,8 @@ class ResetAssistantTests(unittest.TestCase):
                 patch.object(ipv6_settings, "restore", return_value="IPv6 已恢复") as ipv6,
                 patch.object(environment_settings, "backup_path", return_value=root / "absent"),
             ):
-                result = reset_assistant.run()
+                with patch.object(reset_assistant, "verify_restored", return_value=[]):
+                    result = reset_assistant.run()
             self.assertFalse(result["complete"])
             self.assertTrue(any(not step["ok"] and "v2rayN" in step["detail"] for step in result["steps"]))
             desktop.assert_called_once_with()

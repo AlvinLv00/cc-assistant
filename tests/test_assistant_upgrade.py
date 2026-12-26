@@ -206,7 +206,9 @@ class RuleMergeTests(unittest.TestCase):
         self.assertFalse(any("34.8.0.0/16" in rule.get("ip", []) for rule in rules))
 
     def test_reapply_upgrades_existing_profile_without_duplicates_or_losing_edits(self):
-        old = [rule for rule in package_rules() if not rule.get("remarks", "").startswith("Perfect Rules · ")]
+        new_groups = oneclick.SERVICE_RULES - {oneclick.CLAUDE_RULE, oneclick.OPENAI_RULE}
+        old = [rule for rule in package_rules() if not rule.get("remarks", "").startswith("Perfect Rules · ")
+               and rule.get("remarks") not in new_groups]
         exception = {"Id": "new", "Domain": ["full:lan.example"], "OutboundTag": "direct"}
         old.insert(2, exception)
         new_host = "full:http-intake.logs.us5.datadoghq.com"
@@ -221,6 +223,10 @@ class RuleMergeTests(unittest.TestCase):
             rules = active_rules(db)
         self.assertIn(exception, rules)
         self.assertIn(default, rules)
+        for title in new_groups:
+            added, = (rule for rule in rules if rule.get("remarks") == title)
+            self.assertEqual(added["outboundTag"], oneclick.FIXED)
+            self.assertLess(rules.index(added), rules.index(exception))
         claude, = (rule for rule in rules if rule.get("remarks") == oneclick.CLAUDE_RULE)
         self.assertEqual(claude["domain"].count(new_host), 1)
         self.assertEqual(claude["outboundTag"], oneclick.FIXED)

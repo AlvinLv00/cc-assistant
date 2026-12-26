@@ -7,6 +7,7 @@ import claude_sources
 import diagnostics as d
 import domain_audit as audit
 import oneclick
+import proxy_profiles
 
 
 class DomainAuditTests(unittest.TestCase):
@@ -14,13 +15,40 @@ class DomainAuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(
                 oneclick, "service_domains_file", return_value=Path(folder) / "empty.json"):
             rules = d.package_domains()
-        self.assertEqual(len(audit.CORE_HOSTS), 19)
+        self.assertEqual(len(audit.CORE_HOSTS), 23)
         self.assertEqual(len(audit.SHARED_HOSTS), 17)
-        self.assertEqual(len(d.sample_hosts(rules + d.CLAUDE_SAMPLES)), 31)
+        self.assertEqual(len(d.sample_hosts(rules + d.CLAUDE_SAMPLES)), 44)
         for h in audit.CORE_HOSTS:
             self.assertTrue(audit.covered(h, rules), h)
         for h in (*audit.SHARED_HOSTS, "notanthropic.com", "claude.ai.example", "sub.us.sentry.io"):
             self.assertFalse(audit.covered(h, rules), h)
+
+    def test_custom_additions_in_all_profile_formats(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                oneclick, "service_domains_file", return_value=Path(directory)/"extra.json"):
+            oneclick.service_domains_file().write_text(
+                '{"antigravity":["full:dev.example"],"gemini":["domain:gem.example"],'
+                '"muse":["full:muse.example","domain:muse.ai"]}', encoding="utf8")
+            domains = d.all_service_domains()
+            self.assertEqual(domains.count("domain:muse.ai"), 1)
+            self.assertTrue({"full:dev.example", "domain:gem.example", "full:muse.example"} <= set(domains))
+            clash = proxy_profiles.build_rules("Clash / Mihomo", "home")
+            xray, = proxy_profiles.build_rules("Xray", "home")
+            exact, suffix = proxy_profiles.build_rules("sing-box", "home")
+            self.assertEqual(xray["outboundTag"], "home")
+            self.assertEqual(xray["domain"], domains)
+            self.assertEqual({exact["outbound"], suffix["outbound"]}, {"home"})
+            for entry in domains:
+                kind, host = entry.split(":")
+                if kind == "domain":
+                    self.assertIn(host, suffix["domain_suffix"])
+                    self.assertIn(f"DOMAIN-SUFFIX,{host},home", clash)
+                else:
+                    self.assertIn(host, exact["domain"])
+                    self.assertIn(f"DOMAIN,{host},home", clash)
+            for unrelated in ("www.facebook.com", "mail.google.com", "notmuse.ai", "gemini.google.com.test",
+                              "other.ingest.us.sentry.io", "other.datadoghq.com", "www.meta.com"):
+                self.assertFalse(audit.covered(unrelated, domains))
 
     def test_host_only_log_formats(self):
         for destination in ("tcp:Example.COM:443", "example.com:80", "//example.com:443",
@@ -60,16 +88,21 @@ class DomainAuditTests(unittest.TestCase):
         config = {"inbounds": [{"tag": "socks", "port": 10808, "protocol": "mixed"}],
                   "outbounds": [{"tag": tag, "protocol": "socks"}, {"tag": "sink", "protocol": "blackhole"},
                                 {"tag": "proxy", "protocol": "vmess"}],
-                  "routing": {"rules": [{"domain": d.package_domains(), "outboundTag": tag}]}}
-        matches = dict.fromkeys(d.sample_hosts(d.package_domains() + d.CLAUDE_SAMPLES), tag)
+                  "routing": {"rules": [{"domain": entries, "outboundTag": tag}
+                                        for entries in d.service_groups().values()]}}
+        matches = dict.fromkeys(d.sample_hosts(d.service_samples(d.service_groups())), tag)
         matches.update(dict.fromkeys(audit.SHARED_HOSTS, "proxy"))
-        matches.update({"assets.claude.ai": "sink", "cdn.jsdelivr.net": "sink"})
+        matches.update({"assets.claude.ai": "sink", "cdn.jsdelivr.net": "sink", "api.meta.ai": "proxy"})
         with patch.object(d, "active_runtime", return_value=("test", config)) as current, \
                 patch.object(d, "simulate_routes", return_value=matches), \
                 patch.object(d, "request_probe", side_effect=AssertionError):
             result = d.audit_claude_domains()[0]
             self.assertIn("专项样本需核对　assets.claude.ai", result)
             self.assertIn("共享依赖受阻　cdn.jsdelivr.net", result)
+            self.assertIn("Meta Muse    5/6", result)
+            self.assertIn("未命中    api.meta.ai", result)
+            self.assertIn("遥测与错误上报", result)
+            self.assertIn("固定出口　o1158394.ingest.us.sentry.io", result)
             self.assertNotIn(tag, result)
             current.side_effect = [("test", config), ("test", {})]
             with self.assertRaisesRegex(ValueError, "发生变化"):

@@ -1,4 +1,4 @@
-"""Apply the assistant's fixed Claude and OpenAI rules to selected local profiles."""
+"""Apply fixed service rules to selected local profiles."""
 
 from datetime import datetime
 import hashlib
@@ -49,7 +49,7 @@ def fixed_targets(data, kind):
 
 
 def build_rules(kind, target):
-    domains = diagnostics.package_domains() + diagnostics.package_domains(openai=True)
+    domains = diagnostics.all_service_domains()
     if kind == "Clash / Mihomo":
         return [f"{'DOMAIN-SUFFIX' if match == 'domain' else 'DOMAIN'},{host},{target}"
                 for match, host in (item.split(":", 1) for item in domains)]

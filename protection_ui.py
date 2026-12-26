@@ -265,6 +265,12 @@ class ProtectionControls:
 
     def show_observation(self, observed):
         self.collect_guard_events()
+        prior = self.states.get("TUN 本机状态")
+        recovered = (prior and prior not in ("路由就绪", "本机配置正常")
+                     and observed.tunnel[0] in ("路由就绪", "本机配置正常"))
+        if recovered and self.last and self.last.get("mode") == "tun":
+            self.event("本机隧道已恢复，3 秒后再次只读核验系统放行。", source="本机检查")
+            self.app.after(3000, self.refresh)
         self.last_checked.configure(text=f"最近一次检测 {datetime.now():%H:%M:%S}")
         if observed.record:
             self.remember(observed.record, force=self.readback_unavailable)
@@ -328,7 +334,11 @@ class ProtectionControls:
         elif mode == "incomplete":
             message = "全机规则需要处理。可先核验系统规则，或点「解除全机防护」清除助手的规则。"
         elif mode == "tun":
-            if state == "公网已熔断":
+            if self.states.get("TUN 本机状态") == "网卡已变化":
+                message = ("TUN 网卡已重建，点「重新登记 TUN」核对并更新登记。"
+                           if self.last.get("processBound") and not self.last.get("upstream")
+                           else "TUN 网卡已重建，请先点「核验系统规则」确认当前登记。")
+            elif state == "公网已熔断":
                 message = "Windows 已收回代理上游放行。可在「查看状态记录」核对中断时间和原因。"
             elif state in ("上次公网已熔断", "防护状态异常"):
                 message = "上游放行需要核验。点「核验系统规则」读取 Windows 当前状态。"
