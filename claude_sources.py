@@ -16,6 +16,22 @@ NETWORK_KEYS = {
 }
 
 
+def bypasses_domains(value, domains):
+    for item in re.split(r"[\s,]+", value.strip().lower()):
+        host = item.split(":", 1)[0].strip(".")
+        if host == "*":
+            return True
+        host = host.removeprefix("*.")
+        if not host:
+            continue
+        for pattern in domains:
+            kind, _, target = pattern.partition(":")
+            if (target == host or target.endswith("." + host)
+                    or kind == "domain" and host.endswith("." + target)):
+                return True
+    return False
+
+
 def describe_value(name, value):
     if not isinstance(value, str):
         return "值的格式需核对"
@@ -32,8 +48,13 @@ def describe_value(name, value):
                    for s in re.split(r"[\s,]+", value.strip().lower())]
         if "*" in entries:
             return "含全局通配符，Claude Code 可能跳过应用代理"
-        if any(host == suffix or host.endswith("." + suffix)
-               for suffix in entries if suffix for host in ("api.anthropic.com", "platform.claude.com", "claude.ai")):
+        import oneclick
+        try:
+            domains = next(row["domain"] for row in oneclick.routing_rules(lan_values=[])
+                           if row["remarks"] == oneclick.CLAUDE_RULE)
+        except (ValueError, OSError):
+            return "专项清单不可读，代理例外待核验"
+        if bypasses_domains(value, domains):
             return "包含 Claude 服务域名，相关请求可能跳过应用代理"
     if name in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "ANTHROPIC_BASE_URL"}:
         try:

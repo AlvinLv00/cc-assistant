@@ -301,12 +301,13 @@ def discover():
     return sorted(unique.values(), key=lambda path: (Path(path).name.lower(), _key(path)))
 
 
-def unprotected_children(paths):
+def unprotected_children(paths, processes=None):
     """List unselected running descendant executables visible in a snapshot."""
     protected = {_key(path) for path in paths}
     if not protected:
         return []
-    processes = json.loads(powershell(_PROCESS_TREE, timeout=20))
+    if processes is None:
+        processes = json.loads(powershell(_PROCESS_TREE, timeout=20))
     by_parent = {}
     pending = []
     for process in processes:

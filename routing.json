@@ -155,7 +155,14 @@
     "remarks": "LAN domain · direct",
     "enabled": true,
     "domain": [
-      "geosite:private"
+      "geosite:private",
+      "full:localhost",
+      "domain:lan",
+      "domain:internal",
+      "domain:intranet",
+      "domain:corp",
+      "domain:local",
+      "domain:home.arpa"
     ],
     "outboundTag": "direct"
   },
@@ -169,12 +176,6 @@
       "domain:googleapis.com",
       "domain:googleusercontent.com"
     ],
-    "outboundTag": "proxy"
-  },
-  {
-    "remarks": "Perfect Rules · AI",
-    "enabled": true,
-    "domain": ["geosite:category-ai-!cn"],
     "outboundTag": "proxy"
   },
   {
@@ -200,8 +201,14 @@
   {
     "remarks": "Perfect Rules · China domain",
     "enabled": true,
-    "domain": ["geosite:cn"],
+    "domain": ["geosite:cn", "domain:cn", "domain:xn--fiqs8s", "domain:xn--fiqz9s"],
     "outboundTag": "direct"
+  },
+  {
+    "remarks": "Perfect Rules · AI",
+    "enabled": true,
+    "domain": ["geosite:category-ai-!cn"],
+    "outboundTag": "proxy"
   },
   {
     "remarks": "Perfect Rules · China IP",

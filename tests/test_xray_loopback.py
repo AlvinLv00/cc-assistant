@@ -107,6 +107,7 @@ class LoopbackTests(unittest.TestCase):
         shutil.copyfile(o.HERE/o.ASSET,self.root/"bin"/o.ASSET)
         fixed = "fixture-proxy-" + o.FIXED
         rules = []
+        o.save_lan_entries(["domain:office.ccfixture.net", "wiki.ccfixture.net"], [])
         for rule in o.routing_rules():
             if rule.pop("enabled",True):
                 rule.pop("remarks",None)
@@ -125,7 +126,10 @@ class LoopbackTests(unittest.TestCase):
         current = set(domain_audit.SHARED_HOSTS) | {"mail.google.com","accounts.google.com","www.google.com",
                      "www.gstatic.com","lh3.googleusercontent.com","clients2.google.com",
                      "oauth2.googleapis.com","www.facebook.com","www.instagram.com","www.meta.com"}
-        domestic = {"www.baidu.com","www.qq.com"}
+        domestic = {"www.baidu.com","www.qq.com","unlisted.example.cn","hr.office.ccfixture.net",
+                    "wiki.ccfixture.net","portal.internal","office.home.arpa"}
+        current.update({"notoffice.ccfixture.net", "other.wiki.ccfixture.net"})
+        self.assertTrue(d.verify_split(self.root, config))
         matches = d.simulate_routes(self.root,config, sorted(assigned | current | domestic))
         for group, tag in ((assigned,fixed),(current,"proxy"),(domestic,"direct")):
             for host in group:

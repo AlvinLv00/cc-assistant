@@ -13,6 +13,25 @@ import tunnel_guard
 
 
 class DomesticDirectTests(unittest.TestCase):
+    def test_split_audit_only_accepts_the_registered_domestic_relay(self):
+        tag = f"{direct.NODE_ID}-proxy-{direct.NODE}"
+        root = Path.cwd()
+        state = {"root":str(root), "port":19088, "token":"a"*64}
+        config = {"outbounds":[{"tag":tag, "protocol":"socks", "settings":{
+            "address":"127.0.0.1", "port":19088, "user":direct.USER, "pass":state["token"]}}],
+            "routing":{"rules":[{"outboundTag":tag, "network":"tcp", "port":"443"} for _ in direct.RULE_NAMES]}}
+        d = direct.diagnostics
+        matches = {host: "proxy" for host in d.sample_hosts(d.PUBLIC_SAMPLES)}
+        matches.update({"portal.internal":"direct", "office.home.arpa":"direct", "route-check.example.cn":tag})
+        with (patch.object(d, "public_split_loaded", return_value=True),
+              patch.object(oneclick, "lan_entries", return_value=[]),
+              patch.object(d, "simulate_routes", return_value=matches),
+              patch.object(direct, "read_state", return_value=state)):
+            self.assertFalse(d.verify_split(root, config))
+            self.assertTrue(d.verify_split(root, config, allow_relay=True))
+            state["port"] += 1
+            self.assertFalse(d.verify_split(root, config, allow_relay=True))
+
     def test_cn_startup_retries_tun_probe_after_reload(self):
         pending = {"healthy": False, "reason": "等待核验"}
         timeout = {"healthy": False, "reason": "TUN HTTPS 未通过"}

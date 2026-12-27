@@ -335,9 +335,24 @@ def fallback_plan(root, config, tag, port, token):
     return {"core": str(diagnostics.xray(root).resolve(strict=True)), "port": port, "config": fallback}
 
 
+def matches_runtime(config, state):
+    tag = f"{NODE_ID}-proxy-{NODE}"
+    tags = [out for out in config.get("outbounds", []) if out.get("tag") == tag]
+    if len(tags) != 1 or oneclick.endpoint(tags[0]) != ("socks", "127.0.0.1", state["port"]):
+        return False
+    settings = tags[0].get("settings") or {}
+    servers = settings.get("servers") or []
+    if servers:
+        credentials = [(item["user"], item["pass"]) for item in servers[0].get("users", [])]
+    else:
+        credentials = [(settings.get("user"), settings.get("pass"))]
+    matched = [rule for rule in config.get("routing", {}).get("rules", []) if rule.get("outboundTag") == tag]
+    return (credentials == [(USER, state["token"])] and len(matched) == len(RULE_NAMES)
+            and all(rule.get("network") == "tcp" and str(rule.get("port")) == "443" for rule in matched))
+
+
 def wait_runtime(path, state, *, active):
     deadline = monotonic() + 16
-    port = state["port"]
     while monotonic() < deadline:
         try:
             raw = path.read_bytes()
@@ -347,17 +362,8 @@ def wait_runtime(path, state, *, active):
             tags = [out for out in outbounds if out.get("tag") == expected_tag]
             if not active and not tags:
                 return raw, config
-            if active and len(tags) == 1 and oneclick.endpoint(tags[0]) == ("socks", "127.0.0.1", port):
-                settings = tags[0].get("settings") or {}
-                servers = settings.get("servers") or []
-                if servers:
-                    credentials = [(item["user"], item["pass"]) for item in servers[0].get("users", [])]
-                else:
-                    credentials = [(settings.get("user"), settings.get("pass"))]
-                matched = [rule for rule in config.get("routing", {}).get("rules", []) if rule.get("outboundTag") == expected_tag]
-                if (credentials == [(USER, state["token"])] and len(matched) == len(RULE_NAMES)
-                        and all(rule.get("network") == "tcp" and str(rule.get("port")) == "443" for rule in matched)):
-                    return raw, config
+            if active and matches_runtime(config, state):
+                return raw, config
         except (OSError, ValueError, KeyError):
             pass
         sleep(.2)

@@ -1,6 +1,7 @@
 """Proxy setup and Windows Firewall controls for dedicated desktop executables."""
 
 import os
+import subprocess
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
@@ -9,18 +10,22 @@ from tkinter import filedialog, messagebox, ttk
 
 import desktop_guard
 import diagnostics
+import oneclick
 
 
 def local_http_proxy():
     root, config = diagnostics.active_runtime()
     if not diagnostics.active_rule_set(root):
         raise ValueError("专用入口规则尚未生效。先回到「路由出口」，点击「下发到 v2rayN」。")
-    tag = diagnostics.fixed_route(config, diagnostics.package_domains())
+    tag = diagnostics.shared_fixed_route(config, diagnostics.service_groups())
+    if not tag or oneclick.outbound_path(config, tag)[-1][0] != "socks":
+        raise ValueError("五组专项域名未共用固定 SOCKS 出口，请核对住宅线路并重新下发。")
     return diagnostics.strict_proxy_address(config, tag)
 
 
 class DesktopControls:
-    def __init__(self, parent, configure_port):
+    def __init__(self, parent, configure_port, changed=None):
+        self.changed = changed
         self.window = tk.Toplevel(parent)
         self.window.title("桌面端熔断")
         self.window.geometry("880x510")
@@ -151,6 +156,8 @@ class DesktopControls:
         def execute():
             try:
                 self.actions.put((action, work(), None))
+            except subprocess.TimeoutExpired:
+                self.actions.put((action, None, "本机检测超时，请重新扫描程序和规则。"))
             except Exception as error:
                 self.actions.put((action, None, str(error).splitlines()[0] if str(error) else "操作未完成。"))
 
@@ -196,11 +203,14 @@ class DesktopControls:
                     state, discovered, gateway, children = value
                     protected = state["paths"]
                     self.guarded = {str(path).casefold() for path in protected}
-                    self.set_paths([*protected, *discovered, *self.paths], [*protected, *discovered])
+                    selected = [p for p in discovered if Path(p).name.lower().startswith("claude")]
+                    self.set_paths([*protected, *discovered, *self.paths], selected)
                     child_note = f"\n覆盖不全：发现未受保护的子进程 { '、'.join(children[:6]) }。" if children else ""
                     self.status.configure(text=f"{gateway}\n{state['message']}{child_note}")
             else:
                 self.feedback.configure(text=error or value)
                 self.refresh()
+                if self.changed:
+                    self.changed()
             self.update_controls()
         self.window.after(100, self.consume)

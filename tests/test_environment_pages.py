@@ -14,6 +14,30 @@ import panel
 
 
 class EnvironmentPagesTests(unittest.TestCase):
+    def test_claude_review_and_lan_editor(self):
+        self.root = tk.Tk()
+        self.addCleanup(self.root.destroy)
+        app = panel.Panel(self.root, autostart=False)
+        with (patch.object(panel.claude_protection, "inspect", return_value={"专用入口": ("已读取", "样本", "good")}),
+              patch.object(oneclick, "lan_entries", return_value=[]),
+              patch.object(oneclick, "save_lan_entries", return_value=1) as save):
+            app.review_button.invoke()
+            self.wait_for(lambda: not app.review_pending)
+            self.assertEqual(self.badge(app.claude_rows["专用入口"][0], "text").strip()[-3:], "已读取")
+            app.advance_route()
+            self.assertIn("待核验", self.badge(app.claude_rows["专用入口"][0], "text"))
+            app.edit_lan()
+            dialog = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)
+                          and w.title() == "公司内网直连")
+            def walk(widget):
+                yield widget
+                for child in widget.winfo_children():
+                    yield from walk(child)
+            next(w for w in walk(dialog) if isinstance(w, tk.Text)).insert("1.0", "wiki.example.net")
+            next(w for w in walk(dialog) if isinstance(w, ttk.Button) and w.cget("text") == "保存清单").invoke()
+            save.assert_called_once_with(["wiki.example.net"], [])
+            self.assertIn("下发 AgentRoute", app.action_feedback.cget("text"))
+
     @staticmethod
     def badge(pill, option):
         return pill.itemcget(pill.find_all()[-1], option)

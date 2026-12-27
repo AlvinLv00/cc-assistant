@@ -19,6 +19,7 @@ import browser_privacy
 from copy_menu import CopyMenu
 import diagnostics
 import desktop_controls
+import claude_protection
 import desktop_preferences
 import dashboard_theme as theme
 import ipinfo_result
@@ -330,7 +331,9 @@ class Panel:
         self.reset_button = self.button(self.route_actions, "一键恢复助手改动", "back", self.reset_configuration)
         self.apply_button.grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.scan_button.grid(row=0, column=1, sticky="w")
-        self.reset_button.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.reset_button.grid(row=1, column=0, sticky="w", padx=(0, 8), pady=(4, 0))
+        self.button(self.route_actions, "公司内网直连", "route", self.edit_lan).grid(
+            row=1, column=1, sticky="w", pady=(4, 0))
         self.action_feedback = self.label(toolbar, color=MUTED, background=toolbar["bg"])
         tk.Frame(card.body, height=1, bg=LINE).pack(fill="x", pady=(11, 3))
         maintenance = self.more_actions(card.body, "规则维护与客户端")
@@ -409,12 +412,93 @@ class Panel:
         security = tk.Frame(route, bg=route["bg"])
         security.pack(fill="x", pady=(0, 12))
         self.protection = ProtectionControls(self, security)
+        self.claude_layout(route)
         table = self.result_table(route, "检测结果", ("检查项目", "状态", "结果 / 详情"))
         glyphs = ("display", "display", "link", "windows", "database", "file", "file", "stack", "refresh", "shield")
         for index, (name, glyph) in enumerate(zip(diagnostics.ROWS, glyphs)):
             _, status, detail = self.result_row(table, index, name, glyph)
             self.wrap.append(detail)
             self.rows[name] = (status, detail)
+
+    def edit_lan(self):
+        try:
+            original = oneclick.lan_entries()
+        except (ValueError, OSError):
+            self.show_route_feedback("内网清单 lan-domains.json 无法读取，请检查文件内容或权限。", color=COLORS["bad"])
+            return
+        dialog = tk.Toplevel(self.app, bg=BG)
+        dialog.title("公司内网直连")
+        dialog.transient(self.app)
+        card = theme.Card(dialog)
+        card.pack(fill="both", expand=True, padx=14, pady=14)
+        self.heading(card.body, "route", "公司内网直连")
+        self.label(card.body, "每行填一个主机名，如 wiki.example.com。要包含子域名，填 domain:office.example.com。"
+                   "\n内网 IP、常用内网后缀和国内域名已有规则。五组专项服务和专用入口优先。"
+                   "\n仅保存在本机，保存后需重新下发 AgentRoute。清空并保存可移除自定义项。",
+                   background=PAPER, wraplength=500).pack(anchor="w", pady=(0, 10))
+        editor = scrolledtext.ScrolledText(card.body, width=62, height=10, font=(FONT, 10), wrap="none")
+        editor.pack(fill="both", expand=True)
+        editor.insert("1.0", "\n".join(original))
+        hint = self.label(card.body, "", background=PAPER, color=COLORS["bad"], wraplength=500)
+        hint.pack(anchor="w", pady=4)
+        def save():
+            entries = [s.strip() for s in editor.get("1.0", "end").splitlines() if s.strip()]
+            try:
+                count = oneclick.save_lan_entries(entries, original)
+            except (ValueError, OSError) as error:
+                hint.configure(text=str(error))
+                return
+            dialog.destroy()
+            self.show_route_feedback(f"已保存 {count} 项内网域名。点击「下发 AgentRoute」后生效。", color=COLORS["warn"])
+        self.button(card.body, "保存清单", "database", save, primary=True).pack(side="left")
+        self.button(card.body, "取消", "back", dialog.destroy).pack(side="right")
+
+    def claude_layout(self, route):
+        area = tk.Frame(route, bg=route["bg"])
+        area.pack(fill="x", pady=(0, 12))
+        table = self.result_table(area, "Claude 专项防护", ("检查项目", "状态", "本机快照 · 不连接 Claude"))
+        self.claude_rows = {}
+        self.review_pending = False
+        for i, title in enumerate(claude_protection.CHECKS):
+            _, badge, detail = self.result_row(table, i, title, "shield", compact=True)
+            self.claude_rows[title] = (badge, detail)
+            self.wrap.append(detail)
+        bar = tk.Frame(table.master, bg=PAPER)
+        bar.pack(fill="x", pady=(8, 0))
+        self.review_button = self.button(bar, "重新核验", "refresh", self.review_claude)
+        self.review_button.pack(side="left")
+        self.button(bar, "应用熔断", "shield", self.open_desktop_guard).pack(side="left", padx=6)
+        self.button(bar, "CLI 配置来源", "display", lambda: maintenance_ui.open_window(
+            self.app, self.begin_browser, self.scan_apps, show_sources=True)).pack(side="left")
+        self.review_time = self.label(bar, "仅读取，不改规则", background=PAPER, color=MUTED)
+        self.review_time.pack(side="right")
+
+    def reset_claude_review(self):
+        for badge, detail in self.claude_rows.values():
+            badge.set("待核验", "quiet")
+            detail.configure(text="")
+        self.review_time.configure(text="线路已变更，请复查")
+
+    def review_claude(self):
+        if self.review_pending:
+            return
+        generation = self.route_generation
+        self.review_pending = True
+        self.review_button.state(["disabled"])
+        self.review_time.configure(text="正在读取本机状态…")
+        def done(report, error):
+            self.review_pending = False
+            self.review_button.state(["!disabled"])
+            if generation != self.route_generation:
+                if not self.busy:
+                    self.review_claude()
+                return
+            for name, (badge, detail) in self.claude_rows.items():
+                state, description, tone = (report or {}).get(name, claude_protection.UNREAD)
+                badge.set(state, tone)
+                detail.configure(text=description, fg=COLORS.get(tone, TEXT))
+            self.review_time.configure(text=datetime.now().strftime("%H:%M:%S 本机快照"))
+        assistant_dialogs.task(self, self.app, claude_protection.inspect, done, scoped=False)
 
     def change_desktop_port(self, restore):
         if self.busy or self.protection.working:
@@ -931,7 +1015,8 @@ class Panel:
         if self.desktop_panel and self.desktop_panel.window.winfo_exists():
             self.desktop_panel.window.lift()
         else:
-            self.desktop_panel = desktop_controls.DesktopControls(self.app, self.change_desktop_port)
+            self.desktop_panel = desktop_controls.DesktopControls(self.app, self.change_desktop_port,
+                                                                   self.review_claude)
             self.desktop_panel.set_port_busy(self.busy or self.protection.working)
 
     def choose_client(self):
@@ -1206,6 +1291,7 @@ class Panel:
 
     def advance_route(self):
         self.route_generation += 1
+        self.reset_claude_review()
         if self.browser is not None:
             self.browser_attempt += 1
             self.browser_pending = False
@@ -1459,6 +1545,7 @@ class Panel:
     def verify_network(self):
         if self.busy:
             return
+        self.review_claude()
         self.system_info()
         self.scan()
         self.protection.refresh()
@@ -1955,6 +2042,7 @@ class Panel:
             self.app.after(90, self.consume)
             return
         if name in DESKTOP_PORT_ACTIONS:
+            self.review_claude()
             self.show_route_feedback(error or result, color=COLORS["warn"] if error else ACCENT)
             self.refresh_controls()
             if self.desktop_panel and self.desktop_panel.window.winfo_exists():

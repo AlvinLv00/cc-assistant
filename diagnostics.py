@@ -171,15 +171,38 @@ def socks_binding_pending(config):
 def public_split_loaded(config):
     rules = config.get("routing", {}).get("rules", [])
     signatures = {oneclick.route_signature(rule) for rule in rules}
-    china = ("direct", "", "", (), ("geosite:cn",))
+    for row in oneclick.routing_rules():
+        if row["remarks"] in {"LAN domain · direct", "LAN IP · direct", "Perfect Rules · China domain",
+                              "Perfect Rules · China IP"} and oneclick.route_signature(row) not in signatures:
+            return False
     google = ("proxy", "", "", (), (
         "domain:google.com", "domain:gmail.com", "domain:gstatic.com",
         "domain:googleapis.com", "domain:googleusercontent.com",
     ))
-    return china in signatures and google in signatures and any(
+    return google in signatures and any(
         oneclick.route_signature(rule) == ("proxy", "", "tcp,udp", (), ())
         and set(rule.get("inboundTag", [])) == {"socks", "http", "tun"} for rule in rules
     )
+
+
+def verify_split(root, config, *, allow_relay=False):
+    if not public_split_loaded(config):
+        return False
+    overseas = sample_hosts(PUBLIC_SAMPLES)
+    china = "route-check.example.cn"
+    local = ["portal.internal", "office.home.arpa"]
+    local.extend(sample_hosts(oneclick.checked_lan(oneclick.lan_entries(), oneclick.routing_rules(lan_values=[]))))
+    matches = simulate_routes(root, config, overseas + local + [china])
+    domestic = "direct"
+    if allow_relay and matches.get(china) != domestic:
+        import domestic_direct
+        state = domestic_direct.read_state()
+        if not state or Path(state["root"]) != root or not domestic_direct.matches_runtime(config, state):
+            return False
+        domestic = f"{domestic_direct.NODE_ID}-proxy-{domestic_direct.NODE}"
+    return (all(matches.get(host) == "proxy" for host in overseas)
+            and matches.get(china) == domestic
+            and all(matches.get(host) == "direct" for host in local))
 
 
 def strict_desktop_route(config, tag):
@@ -442,10 +465,9 @@ def inspect_managed(root, config):
         report["规则文件"] = ("未验证", "无法启动 Xray 执行规则校验。", "warn")
     else:
         try:
-            public_ok = (public_split_loaded(config) and
-                         check_route_matches(root, config, PUBLIC_SAMPLES, "proxy") == len(PUBLIC_SAMPLES))
+            public_ok = verify_split(root, config, allow_relay=True)
             report["规则文件"] = (
-                ("通过", "国内直连规则已加载，Google 服务样本命中当前代理。", "good") if public_ok else
+                ("通过", "内网和国内样本命中直连，Google 服务样本命中当前代理。", "good") if public_ok else
                 ("待升级", "国内直连或 Google 代理规则尚未核验，可重新下发 AgentRoute。", "warn")
             )
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):

@@ -9,11 +9,13 @@ import agent_maintenance as maintenance
 import claude_sources
 
 
-def open_window(parent, browser_url, changed=None):
+def open_window(parent, browser_url, changed=None, *, show_sources=False):
     existing = getattr(parent, "_maintenance_window", None)
     if existing is not None and existing.winfo_exists():
         existing.deiconify()
         existing.lift()
+        if show_sources:
+            existing.open_sources()
         return
     win = tk.Toplevel(parent)
     parent._maintenance_window = win
@@ -83,6 +85,12 @@ def open_window(parent, browser_url, changed=None):
 
     sources = ttk.Frame(tabs, padding=12)
     tabs.insert(1, sources, text="Claude 配置来源")
+    def open_sources():
+        if busy:
+            win.after(200, open_sources)
+        else:
+            tabs.select(sources)
+    win.open_sources = open_sources
     ttk.Label(sources, text="只读核对 Claude Code 的启动路径、代理、隐私和权限。选择项目可检查钩子和 MCP 清单，不执行命令。",
               wraplength=620).pack(anchor="w")
     project = tk.StringVar()
@@ -366,7 +374,9 @@ def open_window(parent, browser_url, changed=None):
                 tabs._loaded_basic = True
                 scan()
     tabs.bind("<<NotebookTabChanged>>", switch_tab)
-    if full is not None:
+    if show_sources:
+        win.open_sources()
+    elif full is not None:
         rescan()
     else:
         tabs._loaded_basic = True

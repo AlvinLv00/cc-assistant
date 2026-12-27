@@ -37,6 +37,7 @@ SERVICE_KEYS = {"claude": CLAUDE_RULE, "gpt": OPENAI_RULE,
 SERVICE_RULES = set(SERVICE_KEYS.values())
 DOMESTIC_RULES = {"Perfect Rules · China domain", "Perfect Rules · China IP", "AgentRoute · CN IP"}
 MANAGED_PUBLIC_RULES = DOMESTIC_RULES | {
+    "LAN IP · direct", "LAN domain · direct",
     "Perfect Rules · AI", "Perfect Rules · ads", "Perfect Rules · YouTube", "Microsoft Store · content",
     "Google services · current proxy", "AgentRoute · private", "AgentRoute · reject", "AgentRoute · proxy",
     "AgentRoute · direct", "Default proxy · application traffic",
@@ -445,7 +446,7 @@ def preserve_exceptions(previous, package_rules):
                 raise ValueError("原路由的默认规则指向自定义出口。请先为这条规则限定匹配范围，再应用。")
         if outbound:
             keep.append(rule)
-    return keep + package_rules
+    return keep
 
 
 def endpoint(outbound):
@@ -604,13 +605,26 @@ def save_fixed(db, profiles, expected):
     return prior, created + child_ids
 
 
-def prioritize_service_rules(rules):
-    order = (DESKTOP_RULES, WEBRTC_RULES, SERVICE_RULES)
-    prioritized = DESKTOP_RULES | WEBRTC_RULES | SERVICE_RULES
-    names = [(row.get("Remarks", row.get("remarks")), row) for row in rules]
-    return [row for group in order for name, row in names if name in group] + [
-        row for name, row in names if name not in prioritized
-    ]
+def generic_proxy(rule):
+    outbound, _, _, ips, domains = route_signature(rule)
+    if outbound != "proxy" or any(rule.get(k) or rule.get(k.lower()) for k in ("Process", "Protocol", "Source", "User")):
+        return False
+    return (not ips or bool(set(ips) & {"0.0.0.0/0", "::/0"})) and (
+        not domains or bool(set(domains) & {"regexp:.*", "regexp:^.*$", "regexp:.+", "regexp:^.+$"}))
+
+
+def merge_routes(exceptions, package):
+    # Only packaged rules can become guards, irrespective of a user rule's label.
+    guards = DESKTOP_RULES | WEBRTC_RULES | SERVICE_RULES
+    strict = [r for r in package if r["remarks"] in guards]
+    split = [r for r in package if r["remarks"] not in guards]
+    specific, defaults = [], []
+    for row in exceptions:
+        (defaults if generic_proxy(row) else specific).append(row)
+    # An inherited all-traffic proxy must not shadow the LAN/CN decisions.
+    fallback = "Default proxy · application traffic"
+    return (strict + specific + [r for r in split if r["remarks"] != fallback]
+            + defaults + [r for r in split if r["remarks"] == fallback])
 
 
 def service_domains_file():
@@ -618,13 +632,54 @@ def service_domains_file():
     return location / "service-domains.json"
 
 
-def routing_rules():
+def lan_entries():
+    try:
+        with service_domains_file().with_name("lan-domains.json").open("rb") as file:
+            raw = file.read(16385)
+    except FileNotFoundError:
+        return []
+    if len(raw) > 16384:
+        raise ValueError("内网清单超过 16 KB。")
+    values = json.loads(raw)
+    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+        raise ValueError("内网清单需要域名列表。")
+    return values
+
+
+def checked_lan(values, rules):
+    if len(values) > 128:
+        raise ValueError("最多添加 128 项内网域名。")
+    reserved = {item.split(":", 1)[1] for rule in rules
+                if rule["remarks"] in SERVICE_RULES | {"Google services · current proxy"}
+                for item in rule["domain"] if item.startswith(("domain:", "full:"))}
+    result = []
+    for i, value in enumerate(values, 1):
+        raw = value.strip().lower().rstrip(".")
+        kind, host = raw.split(":", 1) if ":" in raw else ("full", raw)
+        try:
+            host = host.encode("idna").decode("ascii").lower()
+        except UnicodeError:
+            raise ValueError(f"第 {i} 行域名格式无效。") from None
+        parts = host.split(".")
+        if (kind not in ("full", "domain") or len(host) > 253 or len(parts) < 2
+                or not re.search("[a-z]", parts[-1])
+                or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", p) for p in parts)
+                or (kind == "domain" and len(parts) == 2 and len(parts[-1]) == 2
+                    and parts[0] in {"co", "com", "net", "org", "gov", "edu", "ac"})):
+            raise ValueError(f"第 {i} 行请填完整主机名或公司域名，不能使用 IP、网址、通配符或公共后缀。")
+        if any(host == h or host.endswith("." + h) or h.endswith("." + host) for h in reserved):
+            raise ValueError(f"第 {i} 行与专项或 Google 代理域名重叠，不能直连。")
+        result.append(kind + ":" + host)
+    return list(dict.fromkeys(result))
+
+
+def routing_rules(lan_values=None):
     rules = json.loads((HERE / "routing.json").read_bytes())
     try:
         with service_domains_file().open("rb") as file:
             raw = file.read(16385)
     except FileNotFoundError:
-        return rules
+        raw = b"{}"
     if len(raw) > 16384:
         raise ValueError("专项域名清单超过 16 KB。")
     try:
@@ -650,7 +705,27 @@ def routing_rules():
             checked.append(f"{kind}:{host}")
         rule = next(rule for rule in rules if rule["remarks"] == title)
         rule["domain"] = list(dict.fromkeys(rule["domain"] + checked))
+    lan = next(rule for rule in rules if rule["remarks"] == "LAN domain · direct")
+    lan["domain"] += checked_lan(lan_entries() if lan_values is None else lan_values, rules)
     return rules
+
+
+def save_lan_entries(values, original):
+    path = service_domains_file().with_name("lan-domains.json")
+    checked = checked_lan(values, routing_rules(lan_values=[]))
+    data = (json.dumps(checked, indent=2) + "\n").encode()
+    if len(data) > 16384:
+        raise ValueError("内网清单超过 16 KB。")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix("." + uuid.uuid4().hex + ".tmp")
+    try:
+        temp.write_bytes(data)
+        if lan_entries() != original:
+            raise ValueError("内网清单已被其他窗口修改，请关闭后重新打开。")
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return len(checked)
 
 
 def install_route(db, rules):
@@ -658,28 +733,32 @@ def install_route(db, rules):
     if len(active) != 1:
         raise ValueError("Exactly one active v2rayN routing profile is required.")
     previous, = active
-    strict = [rule for rule in rules if rule.get("remarks") in DESKTOP_RULES]
     managed = db.execute("SELECT RuleSet FROM RoutingItem WHERE Id=?", (ROUTE_ID,)).fetchone()
     if managed:
         stored = json.loads(managed["RuleSet"])
-        managed_names = DESKTOP_RULES | SERVICE_RULES | MANAGED_PUBLIC_RULES
+        managed_names = DESKTOP_RULES | WEBRTC_RULES | SERVICE_RULES | MANAGED_PUBLIC_RULES
         reserved = managed_names | {"Google sign-in · static content"}
         if not any(route_signature(rule)[0] == FIXED and "domain:claude.ai" in route_signature(rule)[4]
                    for rule in stored):
             raise ValueError("已有路由缺少 Claude 固定规则。请回滚后重新应用。")
         existing = [rule for rule in stored if rule.get("Remarks", rule.get("remarks")) not in reserved]
-        inserted = [rule for rule in rules if rule.get("remarks") in managed_names]
+        preference = "Existing preference · block UDP/443"
+        prior = next((r for r in stored if r.get("Remarks", r.get("remarks")) == preference), None)
+        inserted = [rule.copy() for rule in rules if rule.get("remarks") in managed_names]
         for rule in inserted:
+            if rule["remarks"] == preference and prior and route_signature(prior) == route_signature(rule):
+                rule.clear()
+                rule.update(prior, remarks=preference)
+                continue
             rule["Id"] = uuid.uuid4().hex
-        existing = prioritize_service_rules(existing + inserted)
+        existing = merge_routes(existing, inserted)
         db.execute("UPDATE RoutingItem SET RuleSet=?, RuleNum=? WHERE Id=?",
                    (json.dumps(existing, ensure_ascii=False), len(existing), ROUTE_ID))
         if previous["Id"] == ROUTE_ID:
             return None
         db.execute("UPDATE RoutingItem SET IsActive = (Id = ?)", (ROUTE_ID,))
         return previous["Id"]
-    merged = prioritize_service_rules(strict + preserve_exceptions(
-        previous, [rule for rule in rules if rule.get("remarks") not in DESKTOP_RULES]))
+    merged = merge_routes(preserve_exceptions(previous, rules), rules)
     for rule in merged:
         if not rule.get("Id"):
             rule["Id"] = uuid.uuid4().hex
@@ -954,7 +1033,7 @@ def apply(mode, *, preview_token=None):
                     or not diagnostics.strict_desktop_route(config, tag)
                     or diagnostics.check_route_matches(root, config, samples, tag) != len(samples)):
                 raise RuntimeError("固定域名或专用入口校验未通过。已恢复原路由，请核对自定义例外。")
-            if not diagnostics.public_split_loaded(config):
+            if not diagnostics.verify_split(root, config):
                 raise RuntimeError("国内直连或海外代理规则未完整加载。已恢复应用前的路由配置。")
     except Exception:
         with closing(sqlite3.connect(db_path)) as db, db:

@@ -121,6 +121,34 @@ class ClientCompatibilityTests(unittest.TestCase):
 
 
 class RuleMergeTests(unittest.TestCase):
+    def test_lan_entries_and_migration(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                oneclick, "service_domains_file", return_value=Path(directory) / "extra.json"):
+            oneclick.service_domains_file().write_text('{"claude":["full:ai.demo.cn"]}')
+            for item in ("domain:demo.cn", "domain:claude.ai", "mail.google.com", "domain:com.cn",
+                         "api.anthropic.com", "domain:cn", "*.foo.com", "10.2.3.4", "https://portal.foo.com"):
+                with self.subTest(item=item), self.assertRaises(ValueError):
+                    oneclick.save_lan_entries([item], [])
+            self.assertEqual(oneclick.save_lan_entries(["WIKI.demo.net.", "wiki.demo.net", "domain:corp.demo.net"], []), 2)
+            with self.assertRaises(ValueError):
+                oneclick.save_lan_entries([], [])
+            defaults = [{"Network": "tcp,udp"}, {"Ip": ["0.0.0.0/0"]}, {"Domain": ["regexp:.*"]}]
+            original = [dict(d, OutboundTag="proxy", Remarks="Inherited") for d in defaults]
+            original.insert(0, {"Remarks": oneclick.CLAUDE_RULE, "Domain": ["domain:demo.cn"], "OutboundTag": "direct"})
+            with route_db("original", original) as db:
+                self.addCleanup(db.close)
+                for attempt in range(2):
+                    oneclick.install_route(db, oneclick.routing_rules())
+                    rules = active_rules(db)
+                    titles = [r.get("remarks", r.get("Remarks")) for r in rules]
+                    self.assertLess(titles.index("Perfect Rules · China domain"), titles.index("Inherited"))
+                    self.assertLess(titles.index("LAN domain · direct"), titles.index("Inherited"))
+                    self.assertTrue(all(titles.index(s) < titles.index("LAN domain · direct") for s in oneclick.SERVICE_RULES))
+                    self.assertEqual(rules[titles.index(oneclick.CLAUDE_RULE)]["outboundTag"], oneclick.FIXED)
+                    lan, = [r for r in rules if r.get("remarks") == "LAN domain · direct"]
+                    self.assertEqual("full:wiki.demo.net" in lan["domain"], not attempt)
+                    oneclick.save_lan_entries([], oneclick.lan_entries())
+
     def test_reapply_from_unified_profile_restores_domestic_direct_and_google_proxy(self):
         domestic_names = ("Perfect Rules · China domain", "Perfect Rules · China IP", "AgentRoute · CN IP")
         google_name = "Google services · current proxy"

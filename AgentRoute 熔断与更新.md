@@ -15,7 +15,15 @@
 | 广告和上游阻断类别 | 依照原有分类阻断。 |
 | 其他海外网站与通用 AI 分类 | 走当前活动代理。五组专项规则优先。 |
 
-v2rayN 下发时保留节点、订阅和用户例外。桌面专用入口、WebRTC/UDP 防护和 五组专项固定规则排在普通用户例外与兜底之前。其他规则保留相对顺序。Clash / Mihomo、sing-box 和独立 Xray 文件下发会在所选配置顶部加入五组专项规则，然后保留该配置的原有规则。Clash / Mihomo 实际使用时需处于规则模式。其他客户端的原生语法、资源校验和运行态仍需逐一核对。
+v2rayN 下发时保留节点、订阅和用户例外。专用入口、WebRTC 防护和五组专项规则最先处理。旧配置中的全量代理兜底移到国内和内网分流之后，具体的用户例外仍优先于普通分流。Clash / Mihomo、sing-box 和独立 Xray 文件下发会在所选配置顶部加入五组专项规则，然后保留该配置的原有规则。Clash / Mihomo 实际使用时需处于规则模式。其他客户端的原生语法、资源校验和运行态仍需逐一核对。
+
+### 内网域名（Windows v2rayN）
+
+在「路由出口 → 公司内网直连」每行填写一个主机名。默认只匹配该主机。填 `domain:office.example.com` 可包含其子域名。不要添加公共平台、云服务或共享域名。已有规则覆盖私有地址、常见内网后缀、国内分类、.cn 和中文中国域名。使用 AsIs，不会为判断内网而主动向公共 DNS 查询公司域名。公司自己的 DNS 或 VPN 仍需能解析该主机。
+
+清单保存在本机 `%LOCALAPPDATA%\V2rayNRouteAssistant\lan-domains.json`。保存或清空后点击「下发 AgentRoute」应用。下发会将域名写入本机客户端配置，分享配置、快照和备份时请注意隐私。与五组专项域名及 Google 服务规则重叠的输入会被拒绝。下发后运行隔离的 Xray 模拟，核对内网、国内、Google 和专项样本，失败会尝试回滚。模拟不代表实际网站或代理一定可用。
+
+「国内公网直连」单独处理全机 TUN 防护下的国内 HTTPS，需要时手动开启。添加域名不改变 Windows 防火墙。专用入口和已熔断的应用不能因内网清单而直连。
 
 已有 v2rayN 配置需重新下发，才能恢复国内直连分类并加载 Google 代理规则。AgentRoute 公共数据继续按既有流程校验和更新。内置清单含 Claude 28 条、GPT 9 条、Antigravity 11 条、Gemini 22 条和 Meta Muse 3 条，`34.8.0.0/16` 已按约定排除。 [AgentRoute 上游索引](https://raw.githubusercontent.com/ryuu-restart/agent-route/release/index.json)
 
