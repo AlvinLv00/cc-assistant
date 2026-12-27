@@ -83,7 +83,7 @@ def open_window(parent, browser_url, changed=None):
 
     sources = ttk.Frame(tabs, padding=12)
     tabs.insert(1, sources, text="Claude 配置来源")
-    ttk.Label(sources, text="查看助手当前能读取的 CLI 启动路径、代理及认证设置。另开的终端可能继承不同的环境。",
+    ttk.Label(sources, text="只读核对 Claude Code 的启动路径、代理、隐私和权限。选择项目可检查钩子和 MCP 清单，不执行命令。",
               wraplength=620).pack(anchor="w")
     project = tk.StringVar()
     source_box = ttk.Frame(sources)
@@ -96,14 +96,14 @@ def open_window(parent, browser_url, changed=None):
     source_bar = ttk.Frame(sources)
     source_bar.pack(fill="x")
 
-    def scan_sources():
+    def scan_sources(notice=""):
         selected = project.get()
         def display_report(value):
             source_text.configure(state="normal")
             source_text.delete("1.0", "end")
             source_text.insert("1.0", value)
             source_text.configure(state="disabled")
-            status.set("配置来源已读取。选择项目目录可一并核对项目覆盖项。" if not selected else "已核对用户设置及所选项目的配置来源。")
+            status.set(notice or ("配置来源已读取。选择项目目录可一并核对项目覆盖项。" if not selected else "已核对用户设置及所选项目的配置来源。"))
         task(lambda: claude_sources.report(selected), display_report, "正在读取本地配置来源…")
 
     def choose_project():
@@ -114,6 +114,30 @@ def open_window(parent, browser_url, changed=None):
 
     button(source_bar, "重新核验来源", scan_sources)
     button(source_bar, "选择项目目录", choose_project)
+
+    if os.name == "nt":
+        import claude_privacy
+
+        def preview_privacy(restore):
+            def confirm(change):
+                title = "撤销隐私设置" if restore else "停用遥测和错误报告"
+                rows = [f"{key} → " + (("恢复为空" if existed else "移除") if restore else "1")
+                        for key, existed in change.fields]
+                summary = "\n".join(rows) or "原值已恢复，仅清除撤销记录。"
+                message = (f"仅修改 Claude Code 用户设置\n{change.path}\n\n{summary}\n\n"
+                           "项目和组织设置可能覆盖用户设置。停用遥测也会影响功能标记获取及部分版本的远程控制。"
+                           "不修改自动更新。保存会重新排版 JSON，重启 Claude Code 后生效。")
+                status.set("已生成预览，尚未修改。")
+                if messagebox.askyesno(title, message, parent=win, default=messagebox.NO):
+                    task(lambda: claude_privacy.apply(change),
+                         lambda _: scan_sources("操作完成，请重启 Claude Code。"), "正在保存并核验用户设置…")
+
+            task(lambda: claude_privacy.prepare(restore), confirm, "正在预览用户设置变更…")
+
+        privacy_bar = ttk.Frame(sources)
+        privacy_bar.pack(fill="x", pady=(8, 0))
+        button(privacy_bar, "停用遥测和错误报告…", lambda: preview_privacy(False))
+        button(privacy_bar, "撤销隐私设置…", lambda: preview_privacy(True))
 
     def close():
         if busy:

@@ -1,6 +1,7 @@
 """Per-user logon registration and deduplicated check notifications."""
 
 import ctypes
+import hashlib
 from ctypes import wintypes
 from pathlib import Path
 import subprocess
@@ -21,11 +22,14 @@ def startup_command():
     if oneclick.FROZEN:
         stable = exe.with_name("CC Assistant.exe")
         # Prefer this release's stable alias so updating the EXE preserves logon startup.
-        if stable.is_file() and stable != exe and stable.stat().st_size == exe.stat().st_size:
-            import filecmp
-
-            if filecmp.cmp(stable, exe, shallow=False):
-                exe = stable
+        if stable != exe and stable.is_file() and not stable.is_symlink():
+            # filecmp caches equal-size results by timestamp, including stale matches.
+            try:
+                with stable.open("rb") as alias, exe.open("rb") as running:
+                    if hashlib.file_digest(alias, "sha256").digest() == hashlib.file_digest(running, "sha256").digest():
+                        exe = stable
+            except OSError:
+                pass  # Keep the running executable if the alias is being replaced.
         command = [str(exe), "--startup"]
     else:
         pythonw = exe.with_name("pythonw.exe")

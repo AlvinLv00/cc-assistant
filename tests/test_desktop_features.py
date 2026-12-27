@@ -95,9 +95,14 @@ class DesktopFeaturesTests(unittest.TestCase):
             with (patch.object(desktop_preferences.oneclick, "FROZEN", True),
                   patch.object(desktop_preferences.sys, "executable", str(staged))):
                 self.assertIn(staged.name, desktop_preferences.startup_command())
+                timestamp = stable.stat().st_mtime_ns
                 stable.write_bytes(staged.read_bytes())
+                os.utime(stable, ns=(timestamp, timestamp))
                 self.assertIn(stable.name, desktop_preferences.startup_command())
                 self.assertTrue(desktop_preferences.startup_command().endswith(" --startup"))
+                stable.write_bytes(b"xyz")
+                os.utime(stable, ns=(timestamp, timestamp))
+                self.assertIn(staged.name, desktop_preferences.startup_command())
 
     def test_install_has_fixed_powershell_target(self):
         with tempfile.TemporaryDirectory() as directory:

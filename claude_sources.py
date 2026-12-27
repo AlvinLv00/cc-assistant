@@ -11,14 +11,22 @@ NETWORK_KEYS = {
     "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    "NODE_TLS_REJECT_UNAUTHORIZED", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER", "DO_NOT_TRACK",
 }
 
 
 def describe_value(name, value):
     if not isinstance(value, str):
         return "值的格式需核对"
+    if name in ("DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING") and value:
+        return "已配置停用（非空值，包括 0 和 false）"
     if not value.strip():
         return "设置为空"
+    if name == "NODE_TLS_REJECT_UNAUTHORIZED" and value == "0":
+        return "警告 · Node TLS 证书校验被禁用，请移除此覆盖项"
+    if name == "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" and value == "1":
+        return "注意 · 批量关闭非必要流量也会影响自动更新"
     if name == "NO_PROXY":
         entries = [s.split(":", 1)[0].lstrip(".").rstrip(".")
                    for s in re.split(r"[\s,]+", value.strip().lower())]
@@ -34,7 +42,9 @@ def describe_value(name, value):
                 return "Claude Code 不支持 SOCKS 代理地址，请核对 HTTP 代理入口"
             if url.hostname in {"localhost", "127.0.0.1", "::1"}:
                 return f"本机端口 {url.port}" if url.port else "本机地址"
-            if name == "ANTHROPIC_BASE_URL" and url.hostname == "api.anthropic.com":
+            if name == "ANTHROPIC_BASE_URL" and url.scheme == "http":
+                return "警告 · 远程 API 使用明文 HTTP，请核对 HTTPS 地址"
+            if name == "ANTHROPIC_BASE_URL" and url.scheme == "https" and url.hostname == "api.anthropic.com":
                 return "Anthropic API 主机"
         except ValueError:
             pass
@@ -48,25 +58,81 @@ def env_rows(mapping):
             if name.upper() in NETWORK_KEYS]
 
 
+LIMIT = 1024 * 1024
+
+
+def user_settings():
+    dirname = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(dirname).expanduser() if dirname else Path.home() / ".claude") / "settings.json"
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def read_config(path):
+    if not path.is_absolute() or path.drive.startswith("\\\\") or ".." in path.parts:
+        raise ValueError("仅支持本地绝对路径")
+    for part in (*reversed(path.parents), path):
+        info = part.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("路径含链接或重定向，已跳过")
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("非独立普通文件，已跳过")
+    with path.open("rb") as stream:
+        data = stream.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise ValueError("文件超过 1 MiB，未核验")
+    try:
+        config = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_fields)
+        if not isinstance(config, dict) or not isinstance(config.get("env", {}), dict):
+            raise ValueError
+        json.dumps(config, allow_nan=False)
+    except (ValueError, RecursionError):
+        raise ValueError("解析失败，请检查 JSON 格式、重复字段及 env 类型") from None
+    return config, data
+
+
+def review_rows(config):
+    rows = []
+    permissions = config.get("permissions", {})
+    if isinstance(permissions, dict):
+        if permissions.get("defaultMode") == "bypassPermissions":
+            rows.append("  警告 · 默认跳过权限确认，建议改回 default")
+        allow = permissions.get("allow", [])
+        if isinstance(allow, list) and any(rule in ("*", "Bash", "Bash(*)", "PowerShell", "PowerShell(*)") for rule in allow):
+            rows.append("  请核对 · 存在宽泛的命令授权，建议缩小 permissions.allow 范围")
+    elif "permissions" in config:
+        rows.append("  permissions 格式异常，未核验")
+    if config.get("enableAllProjectMcpServers") is True:
+        rows.append("  请核对 · 已允许所有项目 MCP 服务，建议逐项审批")
+    if config.get("hooks"):
+        rows.append("  请核对 · 存在自动执行的 hooks，请检查来源和权限。助手未执行任何钩子")
+    if config.get("apiKeyHelper"):
+        rows.append("  apiKeyHelper　已指定凭据命令（内容已隐藏）")
+    return rows
+
+
 def file_rows(path):
     try:
-        if not stat.S_ISREG(path.stat().st_mode):
-            return ["  非普通文件，未核验"]
-        with path.open("rb") as stream:
-            data = stream.read(1024 * 1024 + 1)
-        if len(data) > 1024 * 1024:
-            return ["  文件超过 1 MiB，未核验"]
-        config = json.loads(data.decode("utf-8-sig"))
-        if not isinstance(config, dict) or not isinstance(config.get("env", {}), dict):
-            return ["  设置或 env 字段格式异常"]
+        config, _ = read_config(path)
+        if path.name == ".mcp.json":
+            servers = config.get("mcpServers")
+            if not isinstance(servers, dict) or not all(isinstance(s, dict) for s in servers.values()):
+                return ["  MCP 服务清单格式异常，未核验"]
+            commands = sum("command" in s for s in servers.values())
+            urls = sum("url" in s for s in servers.values())
+            return [f"  声明 {len(servers)} 个 MCP 服务，含命令 {commands} 个，含网址 {urls} 个。请逐项核对来源，未启动或连接"]
         rows = env_rows(config.get("env", {}))
-        if config.get("apiKeyHelper"):
-            rows.append("  apiKeyHelper　已指定凭据命令（内容已隐藏）")
-        return rows or ["  未发现所查网络或认证设置"]
+        rows.extend(review_rows(config))
+        return rows or ["  未发现本次核对的设置项"]
     except FileNotFoundError:
         return ["  未找到此文件"]
-    except (UnicodeError, ValueError, RecursionError):
-        return ["  解析失败，请检查 JSON 格式"]
+    except ValueError as exc:
+        return ["  " + str(exc)]
     except OSError:
         return ["  无法读取，请核对文件权限"]
 
@@ -103,11 +169,11 @@ def report(project=None):
         lines.append("  当前 PATH 未发现可用启动文件")
     lines += ["", "助手进程继承的环境"] + (env_rows(env) or ["  未发现所查变量"])
     dirname = env.get("CLAUDE_CONFIG_DIR")
-    user_dir = Path(dirname).expanduser() if dirname else Path.home() / ".claude"
-    paths = [("用户设置" + ("（CLAUDE_CONFIG_DIR）" if dirname else ""), user_dir / "settings.json")]
+    paths = [("用户设置" + ("（CLAUDE_CONFIG_DIR）" if dirname else ""), user_settings())]
     if project:
         paths += [("项目设置", Path(project) / ".claude/settings.json"),
-                  ("项目个人设置", Path(project) / ".claude/settings.local.json")]
+                  ("项目个人设置", Path(project) / ".claude/settings.local.json"),
+                  ("项目 MCP 清单", Path(project) / ".mcp.json")]
     for label, path in paths:
         lines += ["", f"{label}　{path}"]
         if not path.is_absolute() or path.drive.startswith("\\\\"):
