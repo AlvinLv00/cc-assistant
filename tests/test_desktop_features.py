@@ -23,7 +23,7 @@ class BrowserPrivacyTests(unittest.TestCase):
         base = {"browserIPv4": "1.1.1.1", "browserIPv6": "2606:4700::1111"}
         self.assertEqual(browser_privacy.readings({**base, "ice": ["8.8.8.8"]})["WebRTC 实测"][0], "有差异")
         self.assertEqual(browser_privacy.readings({**base, "ice": ["1.1.1.1"]})["WebRTC 实测"][0], "样本一致")
-        self.assertEqual(browser_privacy.readings({"browserIPv4": "1.1.1.1", "ice": ["2606:4700::1111"]})["WebRTC 实测"][0], "未验证")
+        self.assertEqual(browser_privacy.readings({"browserIPv4": "1.1.1.1", "ice": ["2606:4700::1111"]})["WebRTC 实测"][0], "待核对")
 
     def test_proxy_dns_sample_is_distinguished_from_browser_resolvers(self):
         items = [{"ip": "8.8.8.8", "operator": "Google"}, {"ip": "1.1.1.1", "operator": "Cloudflare"}]

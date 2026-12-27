@@ -31,7 +31,7 @@
     <dt>屏幕与缩放</dt><dd id="fp-screen">读取中</dd>
     <dt>逻辑处理器</dt><dd id="fp-cpu">读取中</dd>
   </dl>
-  <p>本页使用 IPinfo、DNS Leak 和 Google STUN 检测当前浏览器配置档，各项结果会分别同步到助手。</p>
+  <p>公网检测使用 IPinfo、DNS Leak 和 Google STUN。STUN 可能看到不同于网页的公网地址。请在助手中查看代理出口对照。</p>
   <button id="retry" type="button">重新检测</button>
 </main>
 <script nonce="__NONCE__">
@@ -63,7 +63,7 @@
   async function testIP(host) {
     try {
       const response = await fetch('https://' + host + '/json', {
-        cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(6500)
+        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(6500)
       });
       const {ip} = await response.json();
       return typeof ip === 'string' ? ip : '';
@@ -83,7 +83,7 @@
     try {
       const {id, hosts} = await (await localPost('dns-start', {})).json();
       await Promise.allSettled(hosts.map(host => fetch('https://' + host + '/', {
-        mode: 'no-cors', credentials: 'omit', cache: 'no-store',
+        mode: 'no-cors', credentials: 'omit', cache: 'no-store', redirect: 'error',
         signal: AbortSignal.timeout(5500)
       })));
       dns = await (await localPost('dns-result', {id})).json();
@@ -138,7 +138,16 @@
     retry.disabled = true;
     status.textContent = '正在读取这个浏览器配置档的环境。';
     ipResult.textContent = dnsResult.textContent = iceResult.textContent = '检测中';
-    const ip = Promise.all([testIP('ipinfo.io'), testIP('v6.ipinfo.io')]).then(results => {
+    let ready;
+    try {
+      ready = (await (await localPost('ready', {})).json()).ready === true;
+    } catch {
+      status.textContent = '检测连接已失效，未发起公网请求。请从助手重新打开。';
+      ipResult.textContent = dnsResult.textContent = iceResult.textContent = '已暂停';
+      retry.disabled = false;
+      return;
+    }
+    const ip = (ready ? Promise.all([testIP('ipinfo.io'), testIP('v6.ipinfo.io')]) : Promise.resolve([])).then(results => {
       const addresses = results.filter(Boolean);
       return {
         browserIPv4: addresses.find(value => !value.includes(':')),
@@ -146,9 +155,9 @@
       };
     });
     const ipSync = ip.then(values => publishNetwork('ip', values, ipResult));
-    const iceSync = Promise.all([ip, testICE()]).then(([values, ice]) =>
+    const iceSync = Promise.all([ip, ready ? testICE() : []]).then(([values, ice]) =>
       publishNetwork('webrtc', {...values, ice}, iceResult));
-    const network = Promise.all([ipSync, testDNS(), iceSync]);
+    const network = Promise.all([ipSync, ready ? testDNS() : [], iceSync]);
     const facts = {
       browserZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       browserLanguage: navigator.language,
@@ -183,7 +192,8 @@
       ipResult.textContent = results['浏览器公网 IP'][1];
       dnsResult.textContent = results['DNS 实测'][1];
       iceResult.textContent = results['WebRTC 实测'][1];
-      status.textContent = '环境及网络读数已返回本机助手。';
+      status.textContent = ready ? '环境及网络读数已返回本机助手。' : '未确认本地代理，仅回传浏览器环境。启动代理后请重新检测。';
+      if (!ready) ipResult.textContent = dnsResult.textContent = iceResult.textContent = '已暂停，未发起公网请求';
     } catch {
       status.textContent = '路由助手没有收到结果。请从面板重新打开检测页。';
     } finally {

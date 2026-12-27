@@ -103,7 +103,7 @@ class BrowserSession:
 
             def do_POST(self):
                 action = self.path.removeprefix(path) if self.path.startswith(path) else ""
-                if (action not in ("result", "dns-start", "dns-result", "dns-observation", "network-observation")
+                if (action not in ("ready", "result", "dns-start", "dns-result", "dns-observation", "network-observation")
                         or self.headers.get("Host") != owner.host
                         or self.headers.get("Origin") != owner.origin
                         or self.headers.get_content_type() != "application/json"):
@@ -118,6 +118,10 @@ class BrowserSession:
                         raise ValueError("bad payload")
                 except (ValueError, UnicodeError):
                     self.respond(400)
+                    return
+                if action == "ready":
+                    ready = browser_privacy.browser_probe_ready()
+                    self.respond(200, json.dumps({"ready": ready}).encode(), "application/json")
                     return
                 if action in ("dns-start", "dns-result"):
                     try:

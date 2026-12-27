@@ -27,7 +27,7 @@ foreach($name in 'v2rayN','xray','sing-box'){
     $proc = Get-Process -Name $name -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($proc) {$data[$name]='running'; try {$data[$name]=$proc.FileVersion} catch {}}
 }
-try {$data.dns=@(Resolve-DnsName ipinfo.io -Type A -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object {$_.IPAddress}).Count} catch {$data.dns=0}
+try {$data.dns=@(Get-DnsClientServerAddress -ErrorAction Stop | Where-Object {$_.ServerAddresses}).Count} catch {$data.dns=$null}
 $data | ConvertTo-Json -Compress
 """
 
@@ -166,7 +166,7 @@ def diagnose(context=()):
     try:
         data = json.loads(oneclick.powershell(LOCAL, timeout=12))
         lines.append(f"IPv4 默认路由 {int(data['routes'])}    含网关 {int(data['gateway'])}    系统 DNS " +
-                     ("已解析" if data["dns"] else "未解析"))
+                     ("已配置（未外发查询）" if data["dns"] else "配置待核验"))
         lines.append("    ".join(k + " " + (version(data[k]) if k in data else "未发现")
                                  for k in ("v2rayN", "xray", "sing-box")))
     except ERRORS:

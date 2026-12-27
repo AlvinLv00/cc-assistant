@@ -4,6 +4,8 @@ from contextlib import ExitStack
 import ctypes
 from ctypes import wintypes
 import ipaddress
+from fnmatch import fnmatchcase
+import re
 import sys
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -115,7 +117,7 @@ class UserProxyConfig(ctypes.Structure):
     ]
 
 
-def windows_proxy(config):
+def windows_proxy(config, protected=()):
     query = ctypes.WinDLL("winhttp", use_last_error=True).WinHttpGetIEProxyConfigForCurrentUser
     query.argtypes = [ctypes.POINTER(UserProxyConfig)]
     query.restype = wintypes.BOOL
@@ -127,7 +129,8 @@ def windows_proxy(config):
         if not query(ctypes.byref(result)):
             return "未验证", "无法读取当前 Windows 连接的代理设置。", "warn"
         proxy = ctypes.wstring_at(result.proxy) if result.proxy else ""
-        return describe_system_proxy(config, proxy, bool(result.pac), bool(result.auto_detect))
+        bypass = ctypes.wstring_at(result.bypass) if result.bypass else ""
+        return describe_system_proxy(config, proxy, bool(result.pac), bool(result.auto_detect), bypass, protected)
     finally:
         for pointer in (result.pac, result.proxy, result.bypass):
             if pointer:
@@ -147,7 +150,24 @@ def loopback_endpoint(value):
     return None
 
 
-def describe_system_proxy(config, proxy, pac, auto_detect):
+def proxy_exceptions(bypass, protected):
+    """Check representative HTTPS hosts locally. Do not expose private bypass entries."""
+    hosts = {name.lower().rstrip(".") for name in protected}
+    matched = set()
+    for token in re.split(r"[;,\s]+", bypass.lower()):
+        if not token or token.startswith("<"):
+            continue
+        pattern = token.removeprefix("https://").removesuffix(":443").rstrip(".")
+        if pattern.startswith("."):
+            pattern = "*" + pattern
+        if re.fullmatch(r"[a-z0-9.*-]{1,255}", pattern):
+            matched.update(host for host in hosts if fnmatchcase(host, pattern))
+    return matched
+
+
+def describe_system_proxy(config, proxy, pac, auto_detect, bypass="", protected=()):
+    if proxy.strip() and (hits := proxy_exceptions(bypass, protected)):
+        return ("代理例外", f"系统例外匹配 {len(hits)} 个检测域名，可能绕过手动代理。请检查 Windows 代理例外和 TUN。", "bad")
     if pac or auto_detect:
         options = "、".join(name for active, name in ((pac, "PAC 脚本"), (auto_detect, "自动发现")) if active)
         return "PAC / 自动", f"Windows 已启用{options}。实际 URL 的代理判定待验证。", "quiet"

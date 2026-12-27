@@ -184,6 +184,13 @@ class EnvironmentPagesTests(unittest.TestCase):
                 self.addCleanup(app.interface_changes.close)
             self.wait_for(lambda: "×" in self.badge(route, "text"))
             self.assertIsNone(app.dns_baseline[0])
+            self.wait_for(lambda: "已暂停" in self.badge(app.public_state, "text"))
+            egress.assert_not_called()
+            with patch.object(panel.messagebox, "askyesno", return_value=False):
+                app.public_button.invoke()
+            egress.assert_not_called()
+            with patch.object(panel.messagebox, "askyesno", return_value=True):
+                app.public_button.invoke()
             self.wait_for(lambda: "测试出口 IP" in self.labels(app.public_details))
             self.assertEqual(app.current_page, "本机环境检测")
             self.assertEqual(list(app.navigation), ["本机环境检测", "路由出口", "Agent 环境", "常见工具"])
@@ -215,6 +222,10 @@ class EnvironmentPagesTests(unittest.TestCase):
             egress.side_effect = RuntimeError("模拟检测请求失败")
             app.public_button.invoke()
             self.assertTrue(app.public_button.instate(["disabled"]))
+            self.wait_for(lambda: "已暂停" in self.badge(app.public_state, "text"))
+            egress.assert_called_once_with(families=True)
+            with patch.object(panel.messagebox, "askyesno", return_value=True):
+                app.public_button.invoke()
             self.wait_for(lambda: "模拟检测请求失败" in app.public.cget("text"))
             self.assertIn("×", self.badge(app.public_state, "text"))
             self.assertTrue(app.public_button.instate(["!disabled"]))
@@ -287,7 +298,8 @@ class EnvironmentPagesTests(unittest.TestCase):
         self.root = tk.Tk()
         self.addCleanup(self.root.destroy)
         app = panel.Panel(self.root, autostart=False)
-        base = app.begin_browser()
+        with patch.object(app, "refresh_dns"):
+            base = app.begin_browser()
         self.addCleanup(app.browser.close)
 
         def publish(payload, origin=None, endpoint="network-observation"):
@@ -301,6 +313,8 @@ class EnvironmentPagesTests(unittest.TestCase):
         with publish({"kind": "ip", "browserIPv4": "8.8.8.8"}) as response:
             self.assertEqual(response.status, 200)
         self.wait_for(lambda: "8.8.8.8" in app.privacy_rows["浏览器公网 IP"][1].cget("text"))
+        app.results.put(("ip", (app.route_generation, [("当前线路 · IPinfo · 1.1.1.1", "US", "", True)]), None))
+        self.wait_for(lambda: "出口不同" in self.badge(app.privacy_rows["代理出口对照"][0], "text"))
         self.assertIn("检测中", self.badge(app.privacy_rows["WebRTC 实测"][0], "text"))
         with publish({"kind": "webrtc", "browserIPv4": "8.8.8.8", "ice": ["1.1.1.1"]}) as response:
             self.assertEqual(response.status, 200)

@@ -335,6 +335,12 @@ def describe_update_task(data):
     return "上次失败", f"{last}，退出码 {code}。可手动更新或查看 agentroute/update.log。", "warn"
 
 
+def system_proxy_reading(config):
+    hosts = sample_hosts(SERVICE_SAMPLES + PUBLIC_SAMPLES)
+    hosts.extend(("claude.ai", "chatgpt.com", "ipinfo.io", "v6.ipinfo.io", "dnsleak.dev"))
+    return network_checks.windows_proxy(config, hosts)
+
+
 def inspect_base():
     report = dict.fromkeys(ROWS[1:], EMPTY)
     report["浏览器检测"] = ("待验证", "在实际使用的配置档运行 IP、DNS 和 WebRTC 检测。", "quiet")
@@ -343,7 +349,7 @@ def inspect_base():
         version = oneclick.client_version(app)
         root = app.parent
     except oneclick.ClientNotRunning as error:
-        report["Windows 系统代理"] = network_checks.windows_proxy({})
+        report["Windows 系统代理"] = system_proxy_reading({})
         report["本地代理"] = ("未运行", str(error), "bad")
         report["当前线路"] = ("未配置", "当前没有正在运行的 v2rayN 线路。", "bad")
         report["Claude 固定路由"] = ("待应用", "启动 v2rayN 并应用规则后可核验。", "bad")
@@ -368,13 +374,13 @@ def inspect_base():
     try:
         config = read_json(root / "binConfigs" / "config.json")
     except FileNotFoundError:
-        report["Windows 系统代理"] = network_checks.windows_proxy({})
+        report["Windows 系统代理"] = system_proxy_reading({})
         report["本地代理"] = ("未配置", f"尚无运行配置。请在 v2rayN 激活节点并重启服务。{scope}", "bad")
         report["当前线路"] = ("未配置", "v2rayN 尚未生成线路配置。", "bad")
         report["规则下发状态"] = rule_installation(root, {}, listening=False)
         return report, False, False, None, writable
 
-    report["Windows 系统代理"] = network_checks.windows_proxy(config)
+    report["Windows 系统代理"] = system_proxy_reading(config)
     report["Xray DNS 配置"] = network_checks.describe_dns(config)
     try:
         host, port, _ = local_socket(config)
@@ -753,10 +759,7 @@ def probe_windows_exit(*, families=False):
 def probe_public_ip():
     runtime = configured_exit_runtime()
     if runtime is None:
-        result = probe_windows_exit()
-        if configured_exit_runtime() is not None:
-            raise ValueError("探测期间代理配置已启用，请重新核验出口。")
-        return result
+        raise ValueError("未确认代理出口，已暂停按出口设置地区。请先启动代理或手动选择地区。")
     root, config, managed = runtime
     if not oneclick.listener_ready(config):
         raise ValueError("已配置 v2rayN，但本地代理未监听。请检查服务状态。")
@@ -773,9 +776,11 @@ def probe_public_ip():
     return result
 
 
-def probe_exits():
+def probe_exits(*, allow_system=False):
     runtime = configured_exit_runtime()
     if runtime is None:
+        if not allow_system:
+            return None  # No automatic request via an unverified system connection.
         service, address, country, zone = probe_windows_exit(families=True)
         if configured_exit_runtime() is not None:
             raise ValueError("检测期间已切换到代理，已丢弃旧出口样本。")

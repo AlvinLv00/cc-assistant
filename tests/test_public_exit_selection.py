@@ -11,7 +11,11 @@ class ExitSelectionTests(unittest.TestCase):
     def test_windows_exit_is_detected_without_running_v2rayn(self, runtime, windows):
         runtime.side_effect = oneclick.ClientNotRunning("未运行")
         windows.return_value = ("本机公网出口 · IPinfo", "1.1.1.1", "US", "America/New_York")
-        self.assertEqual(diagnostics.probe_exits(), [
+        self.assertIsNone(diagnostics.probe_exits())
+        with self.assertRaises(ValueError):
+            diagnostics.probe_public_ip()
+        windows.assert_not_called()
+        self.assertEqual(diagnostics.probe_exits(allow_system=True), [
             ("本机公网出口 · IPinfo · 1.1.1.1", "US", "America/New_York", True),
         ])
         windows.assert_called_once_with(families=True)
@@ -39,7 +43,9 @@ class ExitSelectionTests(unittest.TestCase):
     @patch.object(diagnostics, "active_runtime", return_value=(None, {"outbounds": [{"tag": "direct", "protocol": "freedom"}]}))
     def test_v2rayn_without_proxy_outbound_can_detect_windows_exit(self, runtime, managed, windows):
         windows.return_value = ("本机公网出口 · IPinfo", "1.1.1.1", "", "")
-        self.assertEqual(diagnostics.probe_exits()[0][0], "本机公网出口 · IPinfo · 1.1.1.1")
+        self.assertIsNone(diagnostics.probe_exits())
+        windows.assert_not_called()
+        self.assertEqual(diagnostics.probe_exits(allow_system=True)[0][0], "本机公网出口 · IPinfo · 1.1.1.1")
 
     @patch.object(diagnostics, "probe_windows_exit")
     @patch.object(diagnostics, "probe_route_ip", side_effect=RuntimeError("代理超时"))

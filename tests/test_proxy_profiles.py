@@ -19,7 +19,8 @@ class DNSAssessmentTests(unittest.TestCase):
         assess = browser_privacy.assess_dns
         self.assertEqual(assess([], [cloudflare])[0], "待浏览器核验")
         self.assertEqual(assess([cloudflare], [])[0], "基线不足")
-        self.assertEqual(assess([alternate], [cloudflare])[0], "样本一致")
+        self.assertEqual(assess([alternate], [cloudflare])[0], "地址待核对")
+        self.assertEqual(assess([cloudflare], [cloudflare])[0], "样本一致")
         self.assertEqual(assess([cloudflare, google], [cloudflare])[0], "发现偏差")
         self.assertEqual(assess([google], [unresolved])[0], "证据不足")
 

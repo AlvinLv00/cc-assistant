@@ -61,7 +61,8 @@ LOCAL_ENV = "本机环境检测"
 ROUTING = "路由出口"
 AGENT_ENV = "Agent 环境"
 TOOLS = "常见工具"
-PRIVACY_FIELDS = (("浏览器公网 IP", "globe"), ("DNS 实测", "database"), ("WebRTC 实测", "video"))
+PRIVACY_FIELDS = (("浏览器公网 IP", "globe"), ("代理出口对照", "shield"),
+                  ("DNS 实测", "database"), ("WebRTC 实测", "video"))
 ROUTE_ISSUES = {
     "未运行", "未配置", "未监听", "未就绪", "线路待确认", "待应用", "待启用", "待升级",
     "有差异", "线路不同", "异常", "上次失败", "读取失败", "校验失败", "文件缺失", "分协议", "其他代理",
@@ -80,6 +81,7 @@ class Panel:
         self.rule_update_started = None
         self.scanning = False
         self.probing_ip = False
+        self.system_probe_offer = False
         self.ip_request_generation = None
         self.ip_retry_generation = None
         self.scan_id = 0
@@ -531,7 +533,7 @@ class Panel:
         card = theme.Card(page)
         card.pack(fill="x", pady=(0, 10))
         heading = self.heading(card.body, "globe", "公网出口")
-        self.public_button = self.button(heading, "重新检测", "target", self.public_ip)
+        self.public_button = self.button(heading, "重新检测", "target", self.manual_public_ip)
         self.public_button.pack(side="right")
         self.public_state = theme.Pill(heading)
         self.public_state.set("待检查", "quiet")
@@ -560,7 +562,7 @@ class Panel:
         buttons.append(self.button(toolbar, "Microsoft Store 网络修复", "display", self.open_store_repair))
         buttons.insert(0, self.button(toolbar, "网络诊断", "target", lambda: assistant_dialogs.diagnostic(self)))
         buttons.insert(2, self.button(toolbar, "出口历史", "database", lambda: assistant_dialogs.history(self)))
-        self.label(tools.body, "本机检测页回传当前配置档的 IP、DNS 和 WebRTC。第三方页面供独立复核。",
+        self.label(tools.body, "浏览器实测会访问 IPinfo、DNS Leak 和 Google STUN，可能暴露当前出口。结果回传本机。",
                    background=PAPER, color=MUTED).pack(anchor="w")
         theme.wrap_buttons(toolbar, buttons)
 
@@ -1204,6 +1206,12 @@ class Panel:
 
     def advance_route(self):
         self.route_generation += 1
+        if self.browser is not None:
+            self.browser_attempt += 1
+            self.browser_pending = False
+            Thread(target=self.browser.close, daemon=True).start()
+            self.browser = None
+            self.browser_status = "线路已变化，请重新打开浏览器检测页。"
         self.scan_id += 1
         self.scanning = False
         self.can_apply = self.can_restore = self.can_update = False
@@ -1523,19 +1531,25 @@ class Panel:
             if key == "规则更新":
                 self.notify("updates", state == "上次失败", "规则更新失败", "请在「路由出口」查看上次更新结果。")
             elif key == "Windows 系统代理":
-                self.notify("system-proxy", state in ("分协议", "其他代理"), "Windows 代理需核对", description)
+                self.notify("system-proxy", state in ("分协议", "其他代理", "代理例外"), "Windows 代理需核对", description)
             elif key == "Claude 固定路由" and state not in ("待检查", "检查中"):
                 issue = state in ("线路不同", "有差异", "异常")
                 self.notify("routing", issue, "固定线路需核对", description)
 
     def render_privacy(self, report):
         self.privacy = report
+        comparison = browser_privacy.route_comparison(self.exit_rows, report)
+        different = comparison[0] == "出口不同"
         for name, (status, detail) in self.privacy_rows.items():
             if name == "DNS 实测":
                 continue
             pending = ("检测中", "正在等待此项回传。", "blue") if self.browser_pending else (
                 "未验证", "使用「浏览器实测并同步」读取此项。", "quiet")
             state, message, tone = report.get(name, pending)
+            if name == "代理出口对照" and "浏览器公网 IP" in report:
+                state, message, tone = comparison
+            if state == "样本一致" and name == "WebRTC 实测" and different:
+                state, message, tone = "核对出口", "候选与浏览器一致，但浏览器和当前代理的出口不同。", "warn"
             status.set(state, "bad" if state == "有差异" else tone)
             detail.configure(text=message)
         dns = self.render_dns()
@@ -1543,10 +1557,10 @@ class Panel:
             waiting = "检测中" if self.browser_pending else "未验证"
             webrtc = report.get("WebRTC 实测", (waiting,))[0]
             address = report.get("浏览器公网 IP", (waiting,))[0]
-            mismatch = webrtc == "有差异" or dns == "发现偏差"
+            mismatch = different or webrtc == "有差异" or dns == "发现偏差"
             status, detail = self.rows["浏览器检测"]
-            status.set("有差异" if mismatch else "已回传", "bad" if webrtc == "有差异" else "warn" if mismatch else "quiet")
-            summary = f"浏览器 IP {address} · DNS {dns} · WebRTC {webrtc}"
+            status.set("有差异" if mismatch else "已回传", "bad" if different or webrtc == "有差异" else "warn" if mismatch else "quiet")
+            summary = f"浏览器 IP {address} · 代理对照 {comparison[0]} · DNS {dns} · WebRTC {webrtc}"
             detail.configure(text=summary)
             if webrtc in ("有差异", "样本一致"):
                 self.notify("webrtc", webrtc == "有差异", "WebRTC 公网地址有差异", "WebRTC 与同地址族 HTTPS 出口不同，请在同一配置档核对。")
@@ -1555,10 +1569,21 @@ class Panel:
             status.set("待验证", "quiet")
             detail.configure(text="在实际使用的配置档运行 IP、DNS 和 WebRTC 检测。")
 
-    def public_ip(self):
+    def manual_public_ip(self):
+        allow_system = self.system_probe_offer
+        if allow_system and not messagebox.askyesno(
+                "仅本次允许系统网络检测",
+                "若仍未检测到 v2rayN，将用 Windows 当前网络访问 IPinfo，可能暴露本机公网 IP。继续吗？",
+                parent=self.app, default=messagebox.NO):
+            return
+        self.public_ip(allow_system=allow_system)
+
+    def public_ip(self, *, allow_system=False):
         if self.probing_ip or self.busy:
             return
         self.probing_ip = True
+        self.system_probe_offer = False
+        self.public_button.configure(text="重新检测")
         self.ip_request_generation = self.route_generation
         self.exit_status = "正在核验当前网络的公网出口。"
         self.public_state.set("检测中", "blue")
@@ -1567,7 +1592,8 @@ class Panel:
         self.public.configure(text=self.exit_status, fg=MUTED)
         self.refresh_controls()
         self.show_environment()
-        self.auxiliary("ip", self.route_generation, diagnostics.probe_exits)
+        action = (lambda: diagnostics.probe_exits(allow_system=True)) if allow_system else diagnostics.probe_exits
+        self.auxiliary("ip", self.route_generation, action)
 
     def reset_configuration(self):
         if self.busy or self.protection.working or self.installing_app is not None:
@@ -1842,6 +1868,15 @@ class Panel:
                 self.public.configure(text=self.exit_status, fg=COLORS["warn"])
                 self.environment.pop("exitCountry", None)
                 self.environment.pop("exitZone", None)
+            elif generation == self.route_generation and data is None and not error:
+                self.system_probe_offer = True
+                self.public_button.configure(text="仅本次测系统出口")
+                self.exit_status = "未确认 v2rayN 代理，已暂停自动公网检测。启动代理后会自动复测。"
+                self.public_state.set("已暂停", "quiet")
+                self.live.update_check("globe", "公网检测暂停", "quiet")
+                self.public.configure(text=self.exit_status, fg=MUTED)
+                self.environment.pop("exitCountry", None)
+                self.environment.pop("exitZone", None)
             elif generation == self.route_generation:
                 self.ip_retry_generation = None
                 failed = bool(error or not data or not all(row[3] for row in data))
@@ -1886,6 +1921,8 @@ class Panel:
                 self.notify("exit", not data or not all(row[3] for row in data),
                             "公网出口未验证", "请打开「本机环境检测」查看公网检测结果。")
                 self.notice_environment()
+            if generation == self.route_generation and self.privacy:
+                self.render_privacy(self.privacy)
             self.refresh_controls()
             self.show_environment()
             self.app.after(90, self.consume)
