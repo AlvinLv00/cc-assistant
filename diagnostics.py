@@ -631,11 +631,14 @@ def local_probe(root, spec, auth=False, inbound_tag="panel-probe"):
     try:
         proc.stdin.write(json.dumps(config, ensure_ascii=True).encode("utf-8"))
         proc.stdin.close()
-        for _ in range(50):
+        # A cold core may still be loading geodata. Use a wall-clock budget
+        # rather than counting platform-dependent loopback connect attempts.
+        deadline = time.monotonic() + 35
+        while (remaining := deadline - time.monotonic()) > 0:
             if proc.poll() is not None:
-                break
+                raise RuntimeError("隔离的 Xray 检测进程提前退出，请核对规则库与内核配置。")
             try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                with socket.create_connection(("127.0.0.1", port), timeout=min(0.5, remaining)):
                     pass
             except OSError:
                 time.sleep(0.08)
@@ -643,7 +646,7 @@ def local_probe(root, spec, auth=False, inbound_tag="panel-probe"):
             if proc.poll() is None:
                 yield port, password
                 return
-        raise RuntimeError("隔离的 Xray 检测进程无法启动")
+        raise RuntimeError("隔离的 Xray 本机检测端口在 35 秒内未就绪，请稍后重新检测。")
     finally:
         if proc.poll() is None:
             proc.terminate()
