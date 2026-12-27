@@ -14,6 +14,32 @@ import panel
 
 
 class EnvironmentPagesTests(unittest.TestCase):
+    def test_windows_update_confirm_apply_restore_and_external_policy(self):
+        self.root = tk.Tk()
+        self.addCleanup(self.root.destroy)
+        update = panel.windows_update
+        with (patch.object(update, "status", return_value=update.Status("未关闭", "", "blue", "disable")) as read,
+              patch.object(panel.messagebox, "askyesno", return_value=False) as confirm,
+              patch.object(diagnostics, "run_change") as run):
+            app = panel.Panel(self.root, autostart=False)
+            app.wu_button.invoke()
+            run.assert_not_called()
+            confirm.return_value = True
+            def apply(mode):
+                action = "restore" if mode == "windows-update-disable" else "disable"
+                read.return_value = update.Status("回读完成", "", "quiet", action)
+                return "ok"
+            run.side_effect = apply
+            app.wu_button.invoke()
+            self.wait_for(lambda: app.wu_button.cget("text") == "恢复原设置")
+            run.assert_called_once_with("windows-update-disable")
+            app.wu_button.invoke()
+            self.wait_for(lambda: app.wu_button.cget("text") == "关闭自动更新")
+            run.assert_called_with("windows-update-restore")
+            read.return_value = update.Status("外部策略", "", "quiet")
+            app.read_windows_update()
+            self.assertTrue(app.wu_button.instate(["disabled"]))
+
     def test_claude_review_and_lan_editor(self):
         self.root = tk.Tk()
         self.addCleanup(self.root.destroy)

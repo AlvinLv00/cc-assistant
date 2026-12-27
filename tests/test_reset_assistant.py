@@ -14,6 +14,9 @@ import tunnel_guard
 
 
 class ResetAssistantTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(reset_assistant.windows_update, "recorded", return_value=False))
+
     def test_reset_restores_only_recorded_client_and_environment_settings(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

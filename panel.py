@@ -36,6 +36,7 @@ from store_repair_ui import StoreRepair
 import tools_ui
 import maintenance_ui
 import tunnel_guard
+import windows_update
 from windows_tray import WindowsTray
 from windows_network_events import InterfaceChanges
 
@@ -650,6 +651,48 @@ class Panel:
                    background=PAPER, color=MUTED).pack(anchor="w")
         theme.wrap_buttons(toolbar, buttons)
 
+        update = theme.Card(page, variant="compact")
+        update.pack(fill="x", pady=(0, 10))
+        header = self.heading(update.body, "windows", "Windows 自动更新")
+        self.wu_pill = theme.Pill(header)
+        self.wu_pill.pack(side="right")
+        self.wu_detail = self.label(update.body, background=PAPER, color=MUTED, wraplength=440)
+        self.wu_detail.pack(fill="x", pady=(0, 6))
+        bar = tk.Frame(update.body, bg=PAPER)
+        bar.pack(fill="x")
+        self.wu_button = self.button(bar, "关闭自动更新", "shield", self.change_windows_update)
+        self.wu_button.pack(side="left")
+        self.button(bar, "系统更新设置", "display", lambda: os.startfile("ms-settings:windowsupdate")).pack(
+            side="left", padx=6)
+        self.button(bar, "刷新状态", "refresh", self.read_windows_update).pack(side="left")
+        self.read_windows_update()
+
+    def read_windows_update(self, message=""):
+        state = windows_update.status()
+        self.wu_action = state.action
+        self.wu_pill.set(state.title, state.tone)
+        self.wu_detail.configure(text=(message + "\n" if message else "") + state.detail)
+        self.wu_button.configure(text="恢复原设置" if state.action == "restore" else "关闭自动更新",
+                                 state="normal" if state.action and not self.busy else "disabled")
+
+    def change_windows_update(self):
+        if self.busy or self.protection.working:
+            return
+        requested = self.wu_action
+        self.read_windows_update()
+        if not requested or requested != self.wu_action:
+            return
+        disable = requested == "disable"
+        if disable and not messagebox.askyesno(
+                "关闭 Windows 自动更新",
+                "这会影响整台电脑，安全补丁也需要手动安装。已开始的更新可能继续。\n\n"
+                "助手将保留手动更新功能，可随时恢复原设置。确定关闭自动更新？",
+                default="no", parent=self.app):
+            return
+        mode = oneclick.WINDOWS_UPDATE_ACTIONS[0 if disable else 1]
+        self.wu_detail.configure(text="正在修改本机策略，请确认 Windows 管理员授权。")
+        self.submit(mode, lambda: diagnostics.run_change(mode))
+
     def open_store_repair(self):
         if self.store_repair and self.store_repair.window.winfo_exists():
             self.store_repair.window.lift()
@@ -1235,6 +1278,7 @@ class Panel:
         self.show_environment()
 
     def system_info(self, *, manual=False):
+        self.read_windows_update()
         if self.windows_refresh is not None:
             return
         self.environment_id += 1
@@ -1487,6 +1531,7 @@ class Panel:
 
     def refresh_controls(self):
         for button, ready in (
+            (self.wu_button, bool(self.wu_action)),
             (self.bind_socks, True), (self.residential_replace, True),
             (self.apply_button, True), (self.restore_button, self.can_restore),
             (self.scan_button, not self.scanning), (self.public_button, not self.probing_ip),
@@ -1686,7 +1731,7 @@ class Panel:
         if self.busy or self.protection.working or self.installing_app is not None:
             return
         scope = (
-            "撤销助手创建的全机和桌面防护规则，并恢复原代理路由及有备份的专用入口、IPv6、地区、语言和时区设置。\n\n"
+            "撤销助手创建的全机和桌面防护、Windows 自动更新策略，并恢复原代理路由及有备份的专用入口、IPv6、地区、语言和时区设置。\n\n"
             "代理节点、订阅和备份会保留。恢复后，全机熔断会关闭，网络连接可能短暂中断。"
         )
         if messagebox.askyesno("一键恢复助手改动", scope, parent=self.app):
@@ -2033,6 +2078,11 @@ class Panel:
             self.app.after(90, self.consume)
             show = messagebox.showinfo if complete else messagebox.showwarning
             show(heading, details or "未收到恢复结果。请重新核验后重试。", parent=self.app)
+            return
+        if name in oneclick.WINDOWS_UPDATE_ACTIONS:
+            self.read_windows_update(error or result)
+            self.refresh_controls()
+            self.app.after(90, self.consume)
             return
         if name in oneclick.STORE_ACTIONS:
             if self.store_repair and self.store_repair.window.winfo_exists():

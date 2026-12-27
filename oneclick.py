@@ -52,10 +52,12 @@ ROUTE_NAME = "AgentRoute - Xray"
 TASK = "v2rayN AgentRoute Rules"
 DESKTOP_PORT_ACTIONS = ("desktop-port-enable", "desktop-port-restore")
 STORE_ACTIONS = ("store-loopback-enable", "store-loopback-remove")
+WINDOWS_UPDATE_ACTIONS = ("windows-update-disable", "windows-update-restore")
 TUN_GUARD_ACTIONS = ("tun-enable", "tun-upgrade", "tun-rebind", "tun-lock", "tun-restore", "tun-report")
 DOMESTIC_ACTIONS = ("cn-enable", "cn-disable")
 ACTIONS = ("replace-socks", "install", "restore", "update", "guard-install", "guard-restore", "ipv6-disable", "ipv6-restore", "residential",
-           "reset-assistant", "restore-snapshot", *DESKTOP_PORT_ACTIONS, *TUN_GUARD_ACTIONS, *DOMESTIC_ACTIONS, *STORE_ACTIONS)
+           "reset-assistant", "restore-snapshot", *DESKTOP_PORT_ACTIONS, *TUN_GUARD_ACTIONS, *DOMESTIC_ACTIONS,
+           *STORE_ACTIONS, *WINDOWS_UPDATE_ACTIONS)
 STOCK = {
     ("block", "443", "udp", (), ()),
     ("direct", "", "", ("geoip:private",), ()),
@@ -306,7 +308,7 @@ def launch_elevated(mode, receipt=None):
 
 def run_action(mode, elevated_child, receipt=None):
     if mode in ("guard-install", "guard-restore", "ipv6-disable", "ipv6-restore",
-                "reset-assistant", *TUN_GUARD_ACTIONS, *DOMESTIC_ACTIONS, *STORE_ACTIONS):
+                "reset-assistant", *TUN_GUARD_ACTIONS, *DOMESTIC_ACTIONS, *STORE_ACTIONS, *WINDOWS_UPDATE_ACTIONS):
         if not process_is_elevated(os.getpid()):
             if elevated_child:
                 raise RuntimeError("Windows 未授予管理员权限。")
@@ -316,6 +318,10 @@ def run_action(mode, elevated_child, receipt=None):
             import reset_assistant
 
             return True, reset_assistant.run()
+        if mode in WINDOWS_UPDATE_ACTIONS:
+            import windows_update
+
+            return True, windows_update.change(mode == WINDOWS_UPDATE_ACTIONS[0])
         if mode in STORE_ACTIONS:
             import store_loopback
 
@@ -1170,7 +1176,12 @@ def action_main(mode, elevated=False, receipt=None):
     completed = True
     message = ""
     try:
-        completed, message = run_action(mode, elevated, receipt)
+        if mode in WINDOWS_UPDATE_ACTIONS and not elevated and not receipt:
+            import diagnostics
+            message = diagnostics.run_change(mode)
+            print(message)
+        else:
+            completed, message = run_action(mode, elevated, receipt)
     except (OSError, ValueError, KeyError, IndexError, sqlite3.Error, RuntimeError, subprocess.SubprocessError) as error:
         print(f"AgentRoute: {error}", file=sys.stderr)
         message = str(error).splitlines()[0] if str(error) else "操作未完成。"

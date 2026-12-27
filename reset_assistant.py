@@ -11,6 +11,7 @@ import environment_settings
 import ipv6_settings
 import oneclick
 import tunnel_guard
+import windows_update
 
 
 ERRORS = (OSError, ValueError, RuntimeError, KeyError, IndexError, TypeError, sqlite3.Error, subprocess.SubprocessError)
@@ -32,7 +33,8 @@ def verify_restored():
               ("国内直连", lambda: domestic_direct.read_state() is None),
               ("活动规则及入口", check_route),
               ("IPv6 备份", lambda: not ipv6_settings.backup_path().exists()),
-              ("地区备份", lambda: not environment_settings.backup_path().exists()))
+              ("地区备份", lambda: not environment_settings.backup_path().exists()),
+              ("Windows 自动更新", lambda: not windows_update.recorded()))
     steps = []
     for label, verify in checks:
         try:
@@ -90,6 +92,7 @@ def run():
         return "当前路由没有待恢复的备份。"
 
     attempt("v2rayN 路由", client)
+    attempt("Windows 自动更新", lambda: windows_update.change(False) if windows_update.recorded() else "无需恢复。")
     for label, settings in (("物理网卡 IPv6", ipv6_settings), ("Windows 地区、语言和时区", environment_settings)):
         attempt(label, lambda settings=settings: settings.restore() if settings.backup_path().is_file() else "无需恢复。")
     steps.extend(verify_restored())
