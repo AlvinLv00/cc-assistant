@@ -55,7 +55,7 @@ class DesktopControls:
         ttk.Button(setup, text="复制专用代理地址", command=lambda: self.copy_proxy(as_commands=False)).pack(side="left", padx=(8, 0))
         ttk.Button(setup, text="复制终端代理命令", command=self.copy_proxy).pack(side="left", padx=(8, 0))
         ttk.Button(setup, text="打开 Windows 防火墙", command=lambda: os.startfile("windowsdefender://network/")).pack(side="left", padx=(8, 0))
-        ttk.Label(frame, text="防火墙阻止所选 EXE 访问本机外部地址。按 Ctrl 多选。共享进程和外部浏览器需另行保护。",
+        ttk.Label(frame, text="只限制所选 EXE 的非本机连接。升级后请复查路径。辅助程序需按 Ctrl 单独选择。",
                   wraplength=600).pack(anchor="w")
 
         list_frame = ttk.Frame(frame)
@@ -203,7 +203,8 @@ class DesktopControls:
                     state, discovered, gateway, children = value
                     protected = state["paths"]
                     self.guarded = {str(path).casefold() for path in protected}
-                    selected = [p for p in discovered if Path(p).name.lower().startswith("claude")]
+                    selected = [p for p in discovered if Path(p).name.lower().startswith("claude")
+                                and not desktop_guard.claude_helper(p)]
                     self.set_paths([*protected, *discovered, *self.paths], selected)
                     child_note = f"\n覆盖不全：发现未受保护的子进程 { '、'.join(children[:6]) }。" if children else ""
                     self.status.configure(text=f"{gateway}\n{state['message']}{child_note}")

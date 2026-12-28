@@ -141,6 +141,14 @@ class LoopbackTests(unittest.TestCase):
         with patch.object(d, "active_runtime", return_value=(self.root,config)):
             report, _ = d.audit_claude_domains()
         self.assertIn("Claude    43/44", report)
+        self.assertIn("固定出口　153.61.224.1", report)
+        self.assertIn("固定出口　160.79.104.1", report)
+        self.assertIn("阻断　2607:6bc0::1", report)
+        self.assertIn("当前代理　maps.googleapis.com", report)
+        self.assertIn("42 个域名", report)
         self.assertIn("Meta Muse    5/6", report)
         self.assertIn("阻断　o1158394.ingest.us.sentry.io", report)
         self.assertIn("共享依赖受阻　cdn.jsdelivr.net", report)
+        config["inbounds"][0]["tag"] = "socks2"
+        dedicated = d.simulate_routes(self.root, config, domain_audit.REVIEW_HOSTS)
+        self.assertEqual(dedicated, dict.fromkeys(domain_audit.REVIEW_HOSTS, fixed))

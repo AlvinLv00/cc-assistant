@@ -174,6 +174,37 @@ def run(args, timeout=15):
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
+def running_claude():
+    """Return names only. A failed process check cannot authorize a cleanup."""
+    if os.name == "nt":
+        import claude_cleanup
+        return claude_cleanup.running()
+    result = run(["/bin/ps", "-U", str(os.getuid()), "-o", "comm="])
+    if result.returncode or not result.stdout.strip():
+        raise RuntimeError("无法核验运行进程，未清理。")
+    return sorted({Path(line.strip()).name for line in result.stdout.splitlines()
+                   if re.fullmatch(r"claude(?:-code|-desktop| helper(?: \([a-z]+\))?)?",
+                                   Path(line.strip()).name, re.I)})
+
+
+def require_idle():
+    if running_claude():
+        raise RuntimeError("Claude 或关联进程仍在运行，请退出桌面版和 CLI 后重新检测。")
+
+
+def clean_selected(items, backup=False):
+    if all(i.group == BROWSER for i in items):
+        return clean(items)
+    require_idle()
+    current = inventory()
+    if any(i not in current for i in items):
+        raise ValueError("清单已变化，请重新检测后选择。")
+    if os.name == "nt":
+        import claude_recovery
+        return claude_recovery.run_cleanup(items, backup)
+    return clean(items)
+
+
 def installations():
     result = []
     issues = []

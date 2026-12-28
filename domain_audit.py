@@ -26,6 +26,26 @@ SHARED = {
     "内容字体和脚本": ("fonts.googleapis.com", "fonts.gstatic.com", "cdnjs.cloudflare.com",
                        "cdn.jsdelivr.net", "cdn.tailwindcss.com", "code.jquery.com", "unpkg.com", "cdn.plot.ly"),
 }
+# User-supplied review list, not a claim of ownership or an instruction to reroute shared services.
+REVIEW = {
+    "产品与扩展": ("claude.ai", "anthropic.com", "claude.com", "claudeusercontent.com", "clau.de",
+                "claude.gg", "anthropic.app", "claude.codes", "claudemcpclient.com", "claudemcpcontent.com",
+                "modelcontextprotocol.io"),
+    "内容与认证": ("servd-anthropic-website.b-cdn.net", "anthropic.com.cdn.cloudflare.net",
+                "anthropic.auth0.com", "anthropic-com.ghost.io"),
+    "身份核验": ("withpersona.com", "frompersona.com"),
+    "验证组件": ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha.net", "arkoselabs.com", "funcaptcha.com"),
+    "共享分析与监控": ("sift.com", "siftscience.com", "statsig.com", "statsigapi.net", "featuregates.org",
+                     "beyondwickedmapping.org", "growthbook.io", "sentry.io", "datadoghq.com",
+                     "browser-intake-datadoghq.com", "browser-intake-us5-datadoghq.com", "segment.io", "segment.com"),
+    "客服与其他依赖": ("intercom.io", "intercomcdn.com", "intercomassets.com", "cdn.usefathom.com",
+                     "usefathom.com", "workos.com", "maps.googleapis.com"),
+}
+REVIEW_HOSTS = tuple(host for group in REVIEW.values() for host in group)
+PAYMENTS = ("stripe.com", "stripe.network", "stripecdn.com", "stripe.dev", "r.stripe.com")
+# Client destinations only. Test literal IP routing in the isolated blackhole configuration.
+INBOUND_SAMPLES = ("160.79.104.1", "153.61.224.1", "2607:6bc0::1")
+
 CORE_HOSTS = tuple(host for group in CORE.values() for host in group)
 SHARED_HOSTS = tuple(host for group in SHARED.values() for host in group)
 
@@ -70,6 +90,17 @@ def report(matches, fixed, protocols, inbound, extra=()):
             continue
         lines.append(f"\n{group}")
         lines.extend(f"  {label(host)}　{host}" for host in hosts)
+    lines.append(f"\n扩展核验 · {len(REVIEW_HOSTS)} 个域名 · 按列出的主机名模拟，不推断所有子域或归属")
+    for title, group in REVIEW.items():
+        lines.append(title)
+        lines.extend(f"  {label(host)}　{host}" for host in group)
+    lines.append("\n支付服务 · 共享域名，单独显示")
+    lines.extend(f"  {label(host)}　{host}" for host in PAYMENTS)
+    lines.append("\nClaude 服务入口 · 仅检查 IP 目标，不含全机防火墙")
+    for host in INBOUND_SAMPLES:
+        expected = "阻断" if ":" in host else "固定出口"
+        status = label(host)
+        lines.append(f"  {status}　{host}" + ("" if status == expected else f"　预期{expected}，请核对已载入规则"))
     return "\n".join(lines)
 
 

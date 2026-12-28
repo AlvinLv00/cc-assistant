@@ -1,5 +1,11 @@
 [
   {
+    "remarks": "Claude · inbound IPv6",
+    "enabled": true,
+    "ip": ["2607:6bc0::/48"],
+    "outboundTag": "block"
+  },
+  {
     "remarks": "Desktop listener · fixed TCP",
     "enabled": true,
     "inboundTag": ["socks2"],
@@ -34,6 +40,12 @@
     "network": "udp",
     "port": "443",
     "outboundTag": "block"
+  },
+  {
+    "remarks": "Claude · inbound IPv4",
+    "enabled": true,
+    "ip": ["160.79.104.0/23", "153.61.224.0/22"],
+    "outboundTag": "AgentRoute-Claude-Fixed"
   },
   {
     "remarks": "Claude · fixed node · domains",

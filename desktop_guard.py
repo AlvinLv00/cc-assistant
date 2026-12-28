@@ -72,7 +72,11 @@ REMOTE_ADDRESSES = (
     "::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
 )
 PROFILE_BITS = {"Domain": 1, "Private": 2, "Public": 4}
+CLAUDE_HELPERS = ("claude-bin.exe", "cowork-svc.exe", "claude-ssh-proxy.exe", "claude-ssh-broker.exe",
+                  "claude-ssh-askpass.exe", "claude-make-data-folder.exe", "chrome-native-host.exe",
+                  "github-mcp-server.exe")
 EXECUTABLES = (
+    *CLAUDE_HELPERS,
     "claude.exe", "claude-code.exe", "claude-desktop.exe", "claudedesktop.exe",
     "chatgpt.exe", "chatgpt-desktop.exe", "chatgptdesktop.exe", "chatgptclassic.exe",
     "codex.exe", "codex-desktop.exe", "codex-app-server.exe", "codex-code-mode-host.exe",
@@ -239,6 +243,15 @@ def _known_executable(name):
     return name.lower() in EXECUTABLES or bool(CODEX_VERSIONED_HELPER.fullmatch(name))
 
 
+def claude_helper(path):
+    path = Path(path)
+    # Several generic helpers also ship with unrelated applications.
+    return path.name.lower() in CLAUDE_HELPERS and any(
+        p.lower() in {"anthropicclaude", "claude", ".claude", "claude-desktop"} or
+        p.lower().startswith("claude_") and p.lower().endswith("_pzs8sxrjxfjjc")
+        for p in path.parent.parts)
+
+
 def _validate_path(value):
     path = Path(value)
     if not path.is_absolute() or not re.fullmatch(r"[a-zA-Z]:", path.drive):
@@ -249,7 +262,8 @@ def _validate_path(value):
     except OSError:
         raise ValueError(f"找不到或无法读取可执行文件。\n{path}") from None
     if (not re.fullmatch(r"[a-zA-Z]:", actual.drive) or not is_exe
-            or not _known_executable(actual.name) or "%" in str(actual)):
+            or not _known_executable(actual.name) or "%" in str(actual)
+            or actual.name.lower() in CLAUDE_HELPERS and not claude_helper(actual)):
         raise ValueError(f"请选择 Claude、Codex 或 ChatGPT 的原生应用 EXE。\n{path}")
     return str(actual)
 
@@ -288,6 +302,11 @@ def discover():
     for root in portable_roots:
         candidates.extend(root / name for name in EXECUTABLES)
     candidates.extend(local.glob("AnthropicClaude/app-*/Claude.exe"))
+    for root in (local / "AnthropicClaude", local / "Programs" / "Claude"):
+        for folder in (root, *root.glob("app-*")):
+            for directory in (folder, folder / "resources", folder / "resources" / "bin"):
+                if directory.is_dir():
+                    candidates.extend(directory / name for name in CLAUDE_HELPERS)
     candidates.extend((local / "OpenAI" / "Codex" / "bin").glob("*/codex*.exe"))
     sandbox = Path(os.environ.get("CODEX_HOME", home / ".codex")) / ".sandbox-bin"
     candidates.extend(sandbox.glob("codex-*.exe"))
@@ -301,11 +320,12 @@ def discover():
     return sorted(unique.values(), key=lambda path: (Path(path).name.lower(), _key(path)))
 
 
-def unprotected_children(paths, processes=None):
+def unprotected_children(paths, processes=None, *, covered=None):
     """List unselected running descendant executables visible in a snapshot."""
     protected = {_key(path) for path in paths}
     if not protected:
         return []
+    exclusions = protected if covered is None else {_key(path) for path in covered}
     if processes is None:
         processes = json.loads(powershell(_PROCESS_TREE, timeout=20))
     by_parent = {}
@@ -319,14 +339,13 @@ def unprotected_children(paths, processes=None):
     while pending:
         parent = pending.pop()
         for process in by_parent.get(parent["pid"], ()):
-            if process["pid"] in seen:
-                continue
             if parent["birth"] and process["birth"] and process["birth"] < parent["birth"]:
                 continue
-            seen.add(process["pid"])
-            pending.append(process)
-            if process["name"] and _key(process["program"]) not in protected:
+            if process["name"] and _key(process["program"]) not in exclusions:
                 uncovered.setdefault(process["name"].lower(), process["name"])
+            if process["pid"] not in seen:
+                seen.add(process["pid"])
+                pending.append(process)
     return sorted(uncovered.values(), key=str.lower)
 
 

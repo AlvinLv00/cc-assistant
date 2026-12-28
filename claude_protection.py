@@ -13,7 +13,7 @@ import desktop_guard
 import diagnostics
 
 
-CHECKS = ("专用入口", "Claude 桌面版", "Claude Code CLI", "CLI 代理与隐私", "运行中连接", "子进程")
+CHECKS = ("专用入口", "Claude 桌面版", "Claude Code CLI", "CLI 代理与隐私", "运行中连接", "子进程", "桌面辅助程序")
 UNREAD = ("待核验", "本次未能读取，稍后可重新核验。", "warn")
 ERRORS = (OSError, RuntimeError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError)
 
@@ -88,7 +88,7 @@ def application_results(paths, state, launchers):
     for raw in paths:
         path = Path(raw)
         name = path.name.lower()
-        if not name.startswith("claude"):
+        if not name.startswith("claude") or desktop_guard.claude_helper(path):
             continue
         key = os.path.normcase(str(path))
         parts = {part.lower() for part in path.parts}
@@ -120,6 +120,19 @@ def application_results(paths, state, launchers):
         if groups["unknown"] and row[2] in {"good", "quiet"}:
             row = ("路径待认领", "发现无法区分桌面版和 CLI 的 Claude 程序，请核对路径。", "warn")
         result[title] = row
+    helpers = {os.path.normcase(str(p)) for p in paths if desktop_guard.claude_helper(p)}
+    if not helpers:
+        row = ("未发现", "当前扫描范围内未发现独立辅助程序，运行后可复查。", "quiet")
+    elif not state["ready"] or state.get("errors"):
+        row = UNREAD
+    elif helpers - guarded:
+        names = sorted({Path(p).name for p in helpers - guarded})
+        row = ("覆盖不全", f"有 {len(helpers - guarded)} 个路径未覆盖，如 {'、'.join(names[:3])}。请在应用熔断中核对。", "warn")
+    elif state["healthy"]:
+        row = ("已读回", f"已核对 {len(helpers)} 个辅助程序路径。共享运行时另查。", "good")
+    else:
+        row = UNREAD
+    result["桌面辅助程序"] = row
     return result
 
 
@@ -141,10 +154,11 @@ def inspect():
     except ERRORS:
         pass
     try:
-        paths = [p for p in desktop_guard.discover() if Path(p).name.lower().startswith("claude")]
+        paths = [p for p in desktop_guard.discover()
+                 if Path(p).name.lower().startswith("claude") or desktop_guard.claude_helper(p)]
         state = desktop_guard.status()
         result.update(application_results(paths, state, claude_sources.path_launchers(os.environ)))
-        children = desktop_guard.unprotected_children(paths)
+        children = desktop_guard.unprotected_children(paths, covered=state["paths"])
         if children:
             result["子进程"] = ("需核对", f"发现 {len(children)} 类其他子进程，主程序规则不会自动覆盖它们。", "warn")
         else:

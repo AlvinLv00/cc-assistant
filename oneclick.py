@@ -35,6 +35,7 @@ SERVICE_KEYS = {"claude": CLAUDE_RULE, "gpt": OPENAI_RULE,
                 "antigravity": "Antigravity · fixed node · domains",
                 "gemini": "Gemini · fixed node · domains", "muse": "Meta Muse · fixed node · domains"}
 SERVICE_RULES = set(SERVICE_KEYS.values())
+CLAUDE_IP_RULES = {"Claude · inbound IPv4", "Claude · inbound IPv6"}
 DOMESTIC_RULES = {"Perfect Rules · China domain", "Perfect Rules · China IP", "AgentRoute · CN IP"}
 MANAGED_PUBLIC_RULES = DOMESTIC_RULES | {
     "LAN IP · direct", "LAN domain · direct",
@@ -621,7 +622,7 @@ def generic_proxy(rule):
 
 def merge_routes(exceptions, package):
     # Only packaged rules can become guards, irrespective of a user rule's label.
-    guards = DESKTOP_RULES | WEBRTC_RULES | SERVICE_RULES
+    guards = DESKTOP_RULES | WEBRTC_RULES | SERVICE_RULES | CLAUDE_IP_RULES
     strict = [r for r in package if r["remarks"] in guards]
     split = [r for r in package if r["remarks"] not in guards]
     specific, defaults = [], []
@@ -742,7 +743,7 @@ def install_route(db, rules):
     managed = db.execute("SELECT RuleSet FROM RoutingItem WHERE Id=?", (ROUTE_ID,)).fetchone()
     if managed:
         stored = json.loads(managed["RuleSet"])
-        managed_names = DESKTOP_RULES | WEBRTC_RULES | SERVICE_RULES | MANAGED_PUBLIC_RULES
+        managed_names = DESKTOP_RULES | WEBRTC_RULES | SERVICE_RULES | CLAUDE_IP_RULES | MANAGED_PUBLIC_RULES
         reserved = managed_names | {"Google sign-in · static content"}
         if not any(route_signature(rule)[0] == FIXED and "domain:claude.ai" in route_signature(rule)[4]
                    for rule in stored):

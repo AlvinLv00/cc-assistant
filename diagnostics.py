@@ -16,6 +16,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from threading import Lock
 
 import domain_audit
 import ipinfo_result
@@ -536,6 +537,35 @@ class BindingReading:
     token: str = ""
     signature: str = ""
     measured: str = field(default="暂无记录", compare=False)
+    badge: tuple = field(default=("公网待实测", "warn"), compare=False)
+
+
+# Only a recent sample from this process and this exact binding can turn the badge green.
+# Changes to sampling state must never trigger a route reload or another probe.
+_SAMPLE_LOCK = Lock()
+_samples = {}
+
+
+def fixed_sample(root, fingerprint, started, address):
+    with _SAMPLE_LOCK:
+        if root in _samples and _samples[root][0] > started:
+            return
+        _samples[root] = (started, fingerprint, address)
+        if address:
+            try:
+                residential.remember_measurement(root, fingerprint, address)
+            except (OSError, KeyError, sqlite3.Error):
+                pass
+
+
+def sample_badge(root, fingerprint):
+    with _SAMPLE_LOCK:
+        sample = _samples.get(root)
+    if sample and sample[1] == fingerprint and 0 <= time.monotonic() - sample[0] < 300:
+        if sample[2]:
+            return "固定线路实测通过", "good"
+        return "最近实测未通过", "warn"
+    return "固定线路待实测", "warn"
 
 
 def binding_endpoint(identity):
@@ -578,8 +608,19 @@ def binding_reading(root, config, path, managed):
         routing += " · 保留 SOCKS5"
     else:
         state = "已核验 · 当前与固定配置一致"
-    measured = residential.last_measurement(root, oneclick.binding_token(fixed) if shared else "")
-    return routing, BindingReading(current, bound, state, signature if pending else "", signature, measured)
+    fingerprint = oneclick.binding_token(fixed) if shared else ""
+    measured = residential.last_measurement(root, fingerprint)
+    if not managed:
+        badge = ("未启用 AgentRoute", "quiet")
+    elif not shared or fixed[0]["protocol"] != "socks":
+        badge = ("住宅绑定异常", "bad")
+    elif pending:
+        badge = ("新旧住宅配置不同", "bad")
+    elif not path:
+        badge = ("配置待核验", "warn")
+    else:
+        badge = sample_badge(root, fingerprint)
+    return routing, BindingReading(current, bound, state, signature if pending else "", signature, measured, badge)
 
 
 def live_state():
@@ -610,7 +651,7 @@ def live_state():
         routing = "路由未验证"
         reading = BindingReading(current=binding_endpoint(path), signature=oneclick.binding_token(path))
     if not listening:
-        return "代理未就绪", path_label, "路由未验证", replace(reading, state="本地代理未监听，等待重载核验", token="")
+        return "代理未就绪", path_label, "路由未验证", replace(reading, state="本地代理未监听，等待重载核验", token="", badge=("未监听", "bad"))
     return f"监听正常  {host}:{port}", path_label, routing, reading
 
 
@@ -654,7 +695,13 @@ def local_probe(root, spec, auth=False, inbound_tag="panel-probe"):
 
 
 def send_domain_probe(port, domain, password):
-    address = domain.encode("idna")
+    try:
+        ip = ipaddress.ip_address(domain)
+    except ValueError:
+        name = domain.encode("idna")
+        target = b"\x03" + bytes([len(name)]) + name
+    else:
+        target = (b"\x01" if ip.version == 4 else b"\x04") + ip.packed
     with socket.create_connection(("127.0.0.1", port), timeout=2) as conn, conn.makefile("rb") as reader:
         conn.sendall(b"\x05\x01\x02")
         secret = password.encode("ascii")
@@ -663,7 +710,7 @@ def send_domain_probe(port, domain, password):
         conn.sendall(b"\x01\x05probe" + bytes([len(secret)]) + secret)
         if reader.read(2) != b"\x01\x00":
             raise RuntimeError("隔离 SOCKS 认证失败")
-        conn.sendall(b"\x05\x01\x00\x03" + bytes([len(address)]) + address + b"\x01\xbb")
+        conn.sendall(b"\x05\x01\x00" + target + b"\x01\xbb")
         reader.read(1)
 
 
@@ -683,6 +730,7 @@ def audit_claude_domains():
     fixed = fixed_route(config, domains)
     extra = [h for h in sample_hosts(domains) if h not in domain_audit.CORE_HOSTS]
     hosts = sample_hosts(service_samples(groups)) + list(domain_audit.SHARED_HOSTS)
+    hosts.extend((*domain_audit.REVIEW_HOSTS, *domain_audit.PAYMENTS, *domain_audit.INBOUND_SAMPLES))
     matches = simulate_routes(root, config, hosts)
     if active_runtime() != (root, config) or service_groups() != groups:
         raise ValueError("核验期间代理配置发生变化，请重新核验。")
@@ -711,7 +759,7 @@ def simulate_routes(root, config, hosts):
         raise ValueError("隔离样本检测要求 AsIs")
     _, _, inbound_tag = local_socket(config)
     hosts = list(dict.fromkeys(hosts))
-    pattern = r"accepted tcp:([^ :]+):443 \[" + re.escape(inbound_tag) + r" (?:->|>>) ([^\]\r\n]+)\]"
+    pattern = r"accepted tcp:(\[[0-9a-fA-F:]+\]|[^ :]+):443 \[" + re.escape(inbound_tag) + r" (?:->|>>) ([^\]\r\n]+)\]"
     with tempfile.TemporaryDirectory(prefix="agentroute-routing-") as folder:
         log = Path(folder) / "access.log"
         spec = {
@@ -725,7 +773,7 @@ def simulate_routes(root, config, hosts):
             matches = {}
             for _ in range(15):
                 text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
-                matches = dict(re.findall(pattern, text))
+                matches = {host.strip("[]"): tag for host, tag in re.findall(pattern, text)}
                 if all(host in matches for host in hosts):
                     return matches
                 time.sleep(0.08)
@@ -945,7 +993,21 @@ class ExitProbeInvalidResponse(ValueError):
 
 
 def probe_route_ip(root, config, tag, source, *, families=False, connectivity_only=False):
+    started = time.monotonic()
     items = route_outbounds(config, tag)
+    fixed = tag.endswith(f"-proxy-{oneclick.FIXED}") and items[0].get("protocol") == "socks"
+    address = None
+    try:
+        result = _probe_route_ip(root, items, tag, source, families, connectivity_only)
+        if fixed:
+            address = residential.measured_address(str(result) if connectivity_only else result[1])
+        return result
+    finally:
+        if fixed:
+            fixed_sample(root, oneclick.binding_token(route_identity(config, tag)), started, address)
+
+
+def _probe_route_ip(root, items, tag, source, families, connectivity_only):
     spec = {
         "log": {"loglevel": "warning"},
         "outbounds": items,
@@ -963,14 +1025,6 @@ def probe_route_ip(root, config, tag, source, *, families=False, connectivity_on
                 raise ExitProbeInvalidResponse(str(error)) from error
         else:
             result = probe_egress(partial(request_probe, port, password), source, families=families)
-    if tag.endswith(f"-proxy-{oneclick.FIXED}") and items[0].get("protocol") == "socks":
-        detail = str(result) if connectivity_only else result[1]
-        address = residential.measured_address(detail)
-        if address:
-            try:
-                residential.remember_measurement(root, oneclick.binding_token(route_identity(config, tag)), address)
-            except (OSError, KeyError, sqlite3.Error):
-                pass
     return result
 
 

@@ -20,6 +20,7 @@ from copy_menu import CopyMenu
 import diagnostics
 import desktop_controls
 import claude_protection
+import claude_recovery
 import desktop_preferences
 import dashboard_theme as theme
 import ipinfo_result
@@ -309,6 +310,8 @@ class Panel:
             split, lambda: tools_ui.residential_form(self.app, self.add_residential, self.lookup_residential,
                                                      lambda: self.busy), native=True)
         residential.grid(row=0, column=2, sticky="new", padx=(16, 0))
+        self.binding_badge = theme.Pill(residential, PAPER)
+        self.binding_badge.pack(anchor="w", pady=(5, 0))
         self.residential_status = self.label(residential, background=PAPER, color=MUTED, wraplength=220)
         self.residential_status.pack(fill="x", pady=(6, 2))
         self.residential_status.bind("<Configure>", lambda e: self.residential_status.configure(wraplength=max(100, e.width)))
@@ -460,7 +463,10 @@ class Panel:
         table = self.result_table(area, "Claude 专项防护", ("检查项目", "状态", "本机快照 · 不连接 Claude"))
         self.claude_rows = {}
         self.review_pending = False
-        for i, title in enumerate(claude_protection.CHECKS):
+        _, self.browser_snapshot, self.browser_note = self.result_row(table, 0, "网页端样本", "globe", compact=True)
+        self.wrap.append(self.browser_note)
+        self.reset_browser_snapshot()
+        for i, title in enumerate(claude_protection.CHECKS, 1):
             _, badge, detail = self.result_row(table, i, title, "shield", compact=True)
             self.claude_rows[title] = (badge, detail)
             self.wrap.append(detail)
@@ -470,11 +476,16 @@ class Panel:
         self.review_button.pack(side="left")
         self.button(bar, "应用熔断", "shield", self.open_desktop_guard).pack(side="left", padx=6)
         self.button(bar, "CLI 配置来源", "display", lambda: maintenance_ui.open_window(
-            self.app, self.begin_browser, self.scan_apps, show_sources=True)).pack(side="left")
+            self.app, self.begin_browser, self.scan_apps, show_sources=True, facts=self.environment)).pack(side="left")
         self.review_time = self.label(bar, "仅读取，不改规则", background=PAPER, color=MUTED)
         self.review_time.pack(side="right")
 
+    def reset_browser_snapshot(self):
+        self.browser_snapshot.set("未实测", "quiet")
+        self.browser_note.configure(text="在「本机环境检测」运行浏览器实测。样本只代表检测页，不代表 Claude 请求。", fg=MUTED)
+
     def reset_claude_review(self):
+        self.reset_browser_snapshot()
         for badge, detail in self.claude_rows.values():
             badge.set("待核验", "quiet")
             detail.configure(text="")
@@ -539,7 +550,7 @@ class Panel:
             rules = oneclick.routing_rules()
             domains = (f"{r['remarks']}\n" + "\n".join(r["domain"]) for r in rules
                        if r["remarks"] in oneclick.SERVICE_RULES)
-            listing = ("以下五组共用固定出口，含本机增补。点击「核验专项域名」可查看 Claude 遥测命中情况。\n\n"
+            listing = ("以下五组共用固定出口，含本机增补。点击「核验专项域名」可查看遥测、42 个扩展域名和服务入口 IP 样本。\n\n"
                        + "\n\n".join(domains) + "\n\n模板规则顺序\n" +
                        "\n".join(f"{i}. {r['remarks']} → {r['outboundTag']}" for i, r in enumerate(rules, 1)))
         except (OSError, ValueError) as error:
@@ -947,7 +958,9 @@ class Panel:
         self.app_scan_button = self.button(toolbar, "重新扫描", "refresh", self.scan_apps, primary=True)
         self.app_scan_button.pack(side="left")
         self.button(toolbar, "Claude 与浏览器维护", "display", lambda: maintenance_ui.open_window(
-            self.app, self.begin_browser, self.scan_apps)).pack(side="left", padx=6)
+            self.app, self.begin_browser, self.scan_apps, facts=self.environment)).pack(side="left", padx=6)
+        self.cleanup_hint = self.label(toolbar, "", background=page["bg"], color=COLORS["warn"])
+        self.cleanup_hint.pack(side="left", padx=5)
         self.app_status = self.label(page, "检查 Windows 应用和已知的本地数据路径。", background=page["bg"], color=MUTED)
         self.app_status.configure(wraplength=390)
         self.app_status.pack(fill="x", pady=(0, 8))
@@ -1001,6 +1014,7 @@ class Panel:
         self.app_status.configure(text="正在读取 Windows 应用登记与历史路径。", fg=MUTED)
         self.refresh_controls()
         self.auxiliary("apps", 0, app_inventory.detect)
+        self.auxiliary("cleanup-record", 0, claude_recovery.pending)
 
     def render_apps(self, data):
         self.app_results = data
@@ -1685,6 +1699,18 @@ class Panel:
             status.set(state, "bad" if state == "有差异" else tone)
             detail.configure(text=message)
         dns = self.render_dns()
+        if hasattr(self, "browser_snapshot"):
+            if not report:
+                self.reset_browser_snapshot()
+            else:
+                rtc = report.get("WebRTC 实测", ("未实测",))[0]
+                checks = (comparison[0], dns, rtc)
+                different_sample = different or rtc == "有差异" or dns == "发现偏差"
+                badge = (("样本有差异", "warn") if different_sample else
+                         ("样本一致", "good") if all(x == "样本一致" for x in checks) else ("样本不足", "quiet"))
+                self.browser_snapshot.set(*badge)
+                self.browser_note.configure(text=f"当前代理对照 {checks[0]} · DNS {dns} · WebRTC {rtc}。仅限检测页。",
+                                            fg=COLORS.get(badge[1], TEXT))
         if report or self.dns_browser[0] is not None:
             waiting = "检测中" if self.browser_pending else "未验证"
             webrtc = report.get("WebRTC 实测", (waiting,))[0]
@@ -1740,8 +1766,14 @@ class Panel:
                         "正在恢复助手改动。请按 Windows 提示确认管理员权限。")
 
     def render_binding(self, reading):
+        self.binding_badge.set(*reading.badge)
+        measured = reading.measured
+        if "此前绑定" in measured:
+            measured = "此前绑定的记录已隐藏"
+        elif reading.badge[1] != "good" and measured != "暂无记录":
+            measured = "历史 · " + measured
         self.residential_status.configure(text=f"当前线路　{reading.current}\n五项服务固定出口　{reading.bound}\n"
-                                              f"绑定状态　{reading.state}\n固定出口最近实测　{reading.measured}")
+                                              f"绑定状态　{reading.state}\n固定出口最近实测　{measured}")
         if reading.token:
             self.residential_replace.pack(anchor="w", pady=(3, 0))
         else:
@@ -1911,6 +1943,11 @@ class Panel:
                 new = current - previous if previous is not None else set()
                 for domain in sorted(new)[:3]:
                     self.notify(f"blocked-agent:{domain}", True, "专用入口拒绝了新域名", domain)
+            self.app.after(90, self.consume)
+            return
+        if name == "cleanup-record":
+            _, pending = result
+            self.cleanup_hint.configure(text="上次清理中断，请打开维护复查" if pending else "")
             self.app.after(90, self.consume)
             return
         if name == "notice-task":

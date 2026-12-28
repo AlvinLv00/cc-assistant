@@ -9,7 +9,7 @@ import agent_maintenance as maintenance
 import claude_sources
 
 
-def open_window(parent, browser_url, changed=None, *, show_sources=False):
+def open_window(parent, browser_url, changed=None, *, show_sources=False, facts=None):
     existing = getattr(parent, "_maintenance_window", None)
     if existing is not None and existing.winfo_exists():
         existing.deiconify()
@@ -20,8 +20,8 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
     win = tk.Toplevel(parent)
     parent._maintenance_window = win
     win.title("Claude 与浏览器维护")
-    win.geometry("710x600")
-    win.minsize(540, 480)
+    win.geometry("750x690")
+    win.minsize(620, 570)
     frame = ttk.Frame(win, padding=14)
     frame.pack(expand=True, fill="both")
     tabs = ttk.Notebook(frame)
@@ -41,6 +41,9 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
     profiles = []
     env_names = []
     errors = Queue()
+    backup = tk.BooleanVar(value=False)
+    journal = tk.StringVar()
+    recovery_actions = []
 
     def button(parent, label, action):
         widget = ttk.Button(parent, text=label, command=action)
@@ -78,6 +81,9 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
                 widget.state(["!disabled"] if available_actions.get(widget, True) else ["disabled"])
             if ok:
                 then(value)
+            elif os.name == "nt":
+                refresh_record()
+                status.set("操作未完成 · " + value)
             else:
                 status.set("操作未完成 · " + value)
         Thread(target=worker, daemon=True).start()
@@ -91,7 +97,7 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
         else:
             tabs.select(sources)
     win.open_sources = open_sources
-    ttk.Label(sources, text="只读核对 Claude Code 的启动路径、代理、隐私和权限。选择项目可检查钩子和 MCP 清单，不执行命令。",
+    ttk.Label(sources, text="只读对比代理、时区和隐私设置。选择项目目录可检查项目覆盖项、钩子和 MCP 清单。",
               wraplength=620).pack(anchor="w")
     project = tk.StringVar()
     source_box = ttk.Frame(sources)
@@ -106,13 +112,14 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
 
     def scan_sources(notice=""):
         selected = project.get()
+        snapshot = dict(facts or {})
         def display_report(value):
             source_text.configure(state="normal")
             source_text.delete("1.0", "end")
             source_text.insert("1.0", value)
             source_text.configure(state="disabled")
             status.set(notice or ("配置来源已读取。选择项目目录可一并核对项目覆盖项。" if not selected else "已核对用户设置及所选项目的配置来源。"))
-        task(lambda: claude_sources.report(selected), display_report, "正在读取本地配置来源…")
+        task(lambda: claude_sources.report(selected, snapshot), display_report, "正在读取本地配置来源…")
 
     def choose_project():
         selected = filedialog.askdirectory(title="选择 Claude Code 使用的项目目录", parent=win, mustexist=True)
@@ -164,20 +171,62 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
         paths.insert("1.0", text)
         paths.configure(state="disabled")
 
+    def refresh_record():
+        if os.name != "nt":
+            return
+        import claude_recovery
+        try:
+            line, available = claude_recovery.summary()
+        except Exception:
+            line, available = "上次清理记录无法读取，请检查本地存储。", False
+        journal.set(line)
+        for widget in recovery_actions:
+            available_actions[widget] = available
+            widget.state(["!disabled"] if available and not busy else ["disabled"])
+
+    def recovery_controls(page):
+        if os.name != "nt":
+            return
+        import claude_recovery
+        ttk.Separator(page).pack(fill="x", pady=(6, 3))
+        ttk.Checkbutton(page, text="删除设置前加密备份常用偏好（仅支持部分开关与主题，不含登录、会话和密钥）",
+                        variable=backup).pack(anchor="w")
+        row = ttk.Frame(page)
+        row.pack(fill="x", pady=(4, 0))
+        def act(restore):
+            title = "恢复偏好" if restore else "删除偏好备份"
+            detail = ("只补回默认目录中已备份的偏好。遇到冲突会停止，无法恢复程序、登录或会话。"
+                      if restore else "仅删除助手保存的偏好备份，操作不可撤销。")
+            if messagebox.askyesno(title, detail, parent=win, default="no"):
+                def finished(msg):
+                    tabs._loaded_basic = False
+                    if tabs.select() == str(full):
+                        rescan()
+                    else:
+                        scan(msg or "已删除偏好备份。")
+                    refresh_record()
+                task(claude_recovery.restore if restore else claude_recovery.discard, finished, "正在处理偏好备份…")
+        recovery_actions.append(button(row, "恢复偏好…", lambda: act(True)))
+        recovery_actions.append(button(row, "删除备份…", lambda: act(False)))
+        ttk.Label(row, textvariable=journal, wraplength=345).pack(side="left", padx=4)
+
     def preview(items):
         return "\n".join(str(i.path) for i in items)
     def remove_items(items, done):
         if not items:
             status.set("所选范围没有可清理的项目。")
             return
-        if messagebox.askyesno("确认清理", "请先关闭使用这些文件的程序。将永久删除以下项目及其内容：\n\n" + preview(items),
-                               icon="warning", parent=win):
+        save = backup.get() and any(i.group == maintenance.SETTINGS for i in items)
+        note = "仅备份支持的偏好。" if save else "不备份。"
+        if messagebox.askyesno("确认清理", note + "将永久删除以下项目及其内容：\n\n" + preview(items),
+                               icon="warning", parent=win, default="no"):
             def completed(result):
                 count, failures = result
+                refresh_record()
                 if failures:
                     messagebox.showwarning("部分项目未清理", "\n".join(failures), parent=win)
                 done(f"已清理 {count} 项，失败 {len(failures)} 项。")
-            task(lambda: maintenance.clean(items), completed, "正在清理所选项目…")
+            task(lambda: maintenance.clean_selected(items, save), completed, "正在清理所选项目…")
     bar = ttk.Frame(claude)
     bar.pack(fill="x", pady=7)
     button(bar, "重新检测", lambda: scan())
@@ -213,8 +262,12 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
                 if changed:
                     changed()
                 scan(msg)
-            task(lambda: maintenance.uninstall(item), done, "正在卸载并复查…")
+            def remove():
+                maintenance.require_idle()
+                return maintenance.uninstall(item)
+            task(remove, done, "正在卸载并复查…")
     uninstall_button = button(installbar, "卸载选中版本", uninstall)
+    recovery_controls(claude)
 
     ttk.Label(browser, text="选择浏览器和配置档").pack(anchor="w")
     profile_box = ttk.Combobox(browser, state="readonly")
@@ -252,9 +305,15 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
     def scan(message=""):
         previous = profile_box.get()
         def read():
-            return maintenance.inventory(), maintenance.installations(), maintenance.browsers(), maintenance.user_environment()
+            notices = list(claude_sources.tool_markers())
+            try:
+                notices += ["请先退出 · " + p for p in maintenance.running_claude()]
+            except (RuntimeError, OSError):
+                notices.append("进程状态未核验，清理前将重新检测。")
+            return maintenance.inventory(), maintenance.installations(), maintenance.browsers(), maintenance.user_environment(), notices
         def render(result):
-            found, (packages, issues), available, registry = result
+            found, (packages, issues), available, registry, notices = result
+            refresh_record()
             detected[:] = found
             installs[:] = packages
             profiles[:] = available
@@ -266,7 +325,8 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
                 var = tk.BooleanVar(value=group == maintenance.CACHE)
                 checked[group] = var
                 ttk.Checkbutton(choices, text=group, variable=var).grid(row=idx//2, column=idx%2, sticky="w", padx=(0, 8))
-            show_paths("\n".join(f"{i.group} · {i.path}" for i in found) or "常用位置未发现可清理的数据。")
+            rows = [f"{i.group} · {i.path}" for i in found] or ["常用位置未发现可清理的数据。"]
+            show_paths("\n".join(notices + rows))
             present = sorted(set(registry) | {k for k in maintenance.ENV_KEYS if k in os.environ})
             env_text = "已检测的环境变量：" + ("、".join(present) or "无")
             if os.environ.get("CLAUDE_CONFIG_DIR"):
@@ -315,6 +375,7 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
         def apply_audit(result, *, after=False, failures=()):
             nonlocal plan
             plan = result
+            refresh_record()
             entries = result.entries()
             display(result.report() + ("\n\n" + "\n".join(failures) if failures else ""))
             runnable = bool(entries) and not result.processes and not any(s.startswith("进程核验未完成") for s in result.issues)
@@ -336,8 +397,10 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
             approved = plan
             if approved is None:
                 return
+            save = backup.get() and any(i.relative.as_posix() == ".claude" for i in approved.files)
+            note = "仅加密备份支持的偏好。" if save else "不备份。"
             if not messagebox.askyesno("永久清理当前用户的 Claude 环境",
-                    f"将卸载清单中的程序并永久删除所列用户数据，共 {len(approved.entries())} 项。"
+                    note + f"将卸载清单中的程序并永久删除所列用户数据，共 {len(approved.entries())} 项。"
                     "包括其中的登录状态、会话、插件、个人配置及 Cowork 本地文件。确认已备份并继续？",
                     parent=win, icon="warning", default="no"):
                 return
@@ -347,13 +410,15 @@ def open_window(parent, browser_url, changed=None, *, show_sources=False):
                 apply_audit(findings, after=True, failures=failures)
                 if changed:
                     changed()
-            task(lambda: claude_cleanup.execute(approved), done, "正在卸载、清理并重新核验…")
+            task(lambda: claude_cleanup.execute(approved, save), done, "正在卸载、清理并重新核验…")
         fullbar = ttk.Frame(full)
         fullbar.pack(fill="x", pady=(8, 0))
         button(fullbar, "重新检测完整环境", rescan)
         clear_all = button(fullbar, "完整清理并复查", clear_environment)
         available_actions[clear_all] = False
         clear_all.state(["disabled"])
+        recovery_controls(full)
+        refresh_record()
     else:
         full = None
         plan = None

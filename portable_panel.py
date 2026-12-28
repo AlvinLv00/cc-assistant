@@ -49,6 +49,7 @@ class PortablePanel:
         self.measured_exit = False
         self.copy_menu = CopyMenu(root)
         self.browser_report = {}
+        self.browser_facts = {}
         self.dns_samples = ([], [])
         root.title(theme.APP_NAME)
         root.geometry(f"{min(1000, root.winfo_screenwidth()-64)}x{min(720, root.winfo_screenheight()-72)}")
@@ -145,7 +146,7 @@ class PortablePanel:
         def refresh_cli():
             self.claude_reading.configure(text="已发现" if shutil.which("claude") else "常用路径未发现")
         ttk.Button(agents, text="Claude 与浏览器维护", command=lambda: maintenance_ui.open_window(
-            root, self.browser_url, refresh_cli)).pack(anchor="w", pady=(0, 6))
+            root, self.browser_url, refresh_cli, facts=self.browser_facts)).pack(anchor="w", pady=(0, 6))
         paths = (("Claude Code", shutil.which("claude")), ("Codex CLI", shutil.which("codex")),
                  ("Claude 桌面版", self.app_path("Claude", "claude-desktop")),
                  ("ChatGPT 桌面版", self.app_path("ChatGPT", "chatgpt")),
@@ -222,6 +223,7 @@ class PortablePanel:
         self.resample.clear()
         self.measured_exit = False
         self.browser_report.clear()
+        self.browser_facts.clear()
         self.dns_samples = [], []
         if self.browser is not None:
             Thread(target=self.browser.close, daemon=True).start()
@@ -291,6 +293,7 @@ class PortablePanel:
             Thread(target=self.browser.close, daemon=True).start()
             self.browser = None
         self.browser_report.clear()
+        self.browser_facts.clear()
         self.dns_samples = [], self.dns_samples[1]
         self.render_dns()
         self.profile.configure(text="等待浏览器回传")
@@ -314,7 +317,8 @@ class PortablePanel:
             except Empty:
                 pass
             try:
-                _, report = self.browser.results.get_nowait()
+                facts, report = self.browser.results.get_nowait()
+                self.browser_facts.update(facts)
                 self.render_browser(report)
             except Empty:
                 pass

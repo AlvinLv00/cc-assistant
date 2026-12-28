@@ -10,6 +10,8 @@ import winreg
 
 import agent_maintenance as m
 import app_inventory
+import claude_sources
+import claude_recovery
 import oneclick
 
 
@@ -43,11 +45,26 @@ Get-AppxPackage -Name Claude -ErrorAction Stop | Where-Object {
     $_.PackageFamilyName -eq 'Claude_pzs8sxrjxfjjc'
 } | Remove-AppxPackage -ErrorAction Stop
 """
-PROCESSES = """
-ConvertTo-Json -Compress -InputObject @(Get-Process -ErrorAction Stop |
-    Where-Object { $_.ProcessName -in 'Claude','claude-code' -and $_.SessionId -eq (Get-Process -Id $PID).SessionId } |
-    ForEach-Object { "$($_.ProcessName) (PID $($_.Id))" })
+PROCESSES = r"""
+$sid = (Get-Process -Id $PID).SessionId
+$names = 'Claude.exe','claude-code.exe','claude-desktop.exe','ClaudeDesktop.exe','Claude Helper.exe'
+$rows = @(Get-CimInstance Win32_Process -Filter "SessionId=$sid" -Property Name,ProcessId,CommandLine |
+    Where-Object { $_.Name -in $names -or ($_.Name -eq 'node.exe' -and
+        $_.CommandLine -match '^\s*(?:"[^"]+"|\S+)\s+"?[^"]*?[\\/]@anthropic-ai[\\/]claude-code[\\/]cli\.js(?:"|\s|$)') } |
+    ForEach-Object { if ($_.Name -eq 'node.exe') { "Claude Code (Node, PID $($_.ProcessId))" }
+                     else { "$($_.Name) (PID $($_.ProcessId))" } })
+ConvertTo-Json -Compress -InputObject $rows
 """
+
+
+def running():
+    try:
+        result = json.loads(oneclick.powershell(PROCESSES))
+        if isinstance(result, list) and all(isinstance(v, str) for v in result):
+            return result
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):
+        pass
+    raise RuntimeError("未能读取本次会话的进程，未清理。")
 ARP = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
 CREDENTIAL_TARGETS = {"claude code-credentials", "claude code", "claude desktop", "claude desktop safe storage"}
 
@@ -97,6 +114,16 @@ def file_inventory(a):
     home = Path.home()
     local, roaming = (Path(os.environ[x]) for x in ("LOCALAPPDATA", "APPDATA"))
     protected = []
+    # Preserve account archives independently of the translated report text.
+    archive = home / ".claude/accounts"
+    try:
+        archive.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        protected.append(archive)
+    for marker in claude_sources.tool_markers():
+        a.issues.append("第三方或多配置目录（保留）：" + marker)
     for custom in custom_dirs():
         if custom.absolute() != home / ".claude" and os.path.lexists(custom):
             protected.append(custom.absolute())
@@ -108,8 +135,8 @@ def file_inventory(a):
             try:
                 item.path.lstat()
                 item.verify()
-                if any(path.is_relative_to(item.path) for path in protected):
-                    a.issues.append(f"此目录包含自定义配置，请核对后清理：{item.path}")
+                if any(path.is_relative_to(item.path) or item.path.is_relative_to(path) for path in protected):
+                    a.issues.append(f"与保留目录重叠，已跳过，请手动核对：{item.path}")
                     continue
             except FileNotFoundError:
                 continue
@@ -233,16 +260,22 @@ def audit():
     check("用户目录", lambda: file_inventory(a))
     check("安装及登记", installs)
     check("凭据", credentials)
-    check("进程", lambda: a.processes.extend(json.loads(oneclick.powershell(PROCESSES))))
+    check("进程", lambda: a.processes.extend(running()))
     return a
 
 
-def execute(plan):
+def execute(plan, backup=False):
+    return claude_recovery.tracked("完整清理", lambda: _execute(plan, backup))
+
+
+def _execute(plan, backup):
     # Re-enumerate immediately; work only on entries that were shown in the confirmed preview.
     current = audit()
     failures = []
     if current.processes or any(i.startswith("进程核验未完成") for i in current.issues):
         return current, ["请关闭 Claude 桌面版和 CLI，再重新检测。"]
+    if backup:
+        claude_recovery.snapshot([i for i in plan.files if i in current.files])
     for method in plan.installs:
         if method not in current.installs:
             continue
@@ -261,7 +294,7 @@ def execute(plan):
         return audit(), failures
     # Don't strip an application's data or binaries if its registered uninstall failed silently.
     post = audit() if plan.installs else current
-    if post.processes or any(method in post.installs for method in plan.installs) or (
+    if post.processes or any(i.startswith("进程核验未完成") for i in post.issues) or any(method in post.installs for method in plan.installs) or (
             plan.installs and any(i.startswith(("安装及登记核验未完成", "安装渠道核验未完成", "进程核验未完成")) for i in post.issues)):
         return post, ["卸载状态尚未确认，请查阅清单后重试。"]
     if any(i.startswith(("用户目录核验未完成", "安装及登记核验未完成")) for i in post.issues):
