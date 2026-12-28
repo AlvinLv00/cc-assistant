@@ -75,8 +75,9 @@ func (w *tunWatcher) refreshPeers() {
 			return
 		}
 		w.lookup = make(chan peerRefresh, 1)
+		snapshot := &tunWatcher{plan: w.plan}
 		go func(result chan<- peerRefresh) {
-			peers, lan := refreshedUpstreams(w.plan.Peers, net.DefaultResolver.LookupNetIP, w.lookupFirstHopLAN)
+			peers, lan := refreshedUpstreams(snapshot.plan.Peers, net.DefaultResolver.LookupNetIP, snapshot.lookupFirstHopLAN)
 			result <- peerRefresh{peers, lan}
 		}(w.lookup)
 		return

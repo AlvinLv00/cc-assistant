@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"net/netip"
 	"os"
 	"testing"
@@ -18,10 +19,12 @@ func TestGlobalReadbackReportsEnumerationFailure(t *testing.T) {
 	}
 }
 
+var checkLocalWFP = flag.Bool("verify-transaction", false, "read back test filters inside an aborted transaction")
+
 // Opt-in administrator integration test. All test objects are created inside
 // a transaction that always aborts; the policy never processes live traffic.
 func TestWindowsPolicyReadbackTransaction(t *testing.T) {
-	if os.Getenv("CC_TEST_WFP_READBACK") != "1" {
+	if !*checkLocalWFP && os.Getenv("CC_TEST_WFP_READBACK") != "1" {
 		t.Skip("requires an elevated Windows test session")
 	}
 	session, err := wf.New(&wf.Options{Name: "CC Assistant readback test"})
@@ -49,6 +52,23 @@ func TestWindowsPolicyReadbackTransaction(t *testing.T) {
 		originals := make(map[wf.RuleID]wf.RuleID)
 		for _, rule := range rules {
 			if !rule.Persistent {
+				// Test the exact native round trip, without committing any policy.
+				rule.ID, rule.Sublayer = ruleID(id.String()+rule.ID.String(), 0), isolated
+				got, err := session.Rule(rule.ID)
+				if err != nil || got != nil {
+					return errors.Join(err, errors.New("expected an unused rule key"))
+				}
+				if err = session.AddRule(rule); err != nil {
+					return err
+				}
+				got, err = session.Rule(rule.ID)
+				if err != nil || got == nil || got.Sublayer != isolated {
+					return errors.Join(err, errors.New("missing dynamic filter"))
+				}
+				got.Sublayer, rule.Sublayer = globalSublayer, globalSublayer
+				if absent, err := missingPermits([]*wf.Rule{rule}, func(wf.RuleID) (*wf.Rule, error) { return got, nil }); err != nil || len(absent) != 0 {
+					return errors.Join(err, errors.New("wrong dynamic filter"))
+				}
 				continue
 			}
 			key := ruleID(id.String()+rule.ID.String(), 0)
@@ -64,7 +84,7 @@ func TestWindowsPolicyReadbackTransaction(t *testing.T) {
 		}
 		var readback []*wf.Rule
 		for _, rule := range all {
-			if rule.Sublayer == isolated {
+			if rule.Sublayer == isolated && rule.Persistent {
 				if rule.KernelID == 0 {
 					return errors.New("missing Windows filter ID")
 				}

@@ -79,10 +79,19 @@ def describe_value(name, value):
     return "已设置（值已隐藏）"
 
 
+def proxy_order(mapping):
+    ordered = ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY")
+    return [key for key in ordered if key in mapping.keys() and isinstance(mapping[key], str)
+            and mapping[key].strip()]
+
+
 def env_rows(mapping):
-    return [f"  {name}　{describe_value(name.upper(), value)}"
-            for name, value in sorted(mapping.items())
-            if name.upper() in SOURCE_KEYS]
+    rows = [f"  {name}　{describe_value(name.upper(), value)}"
+            for name, value in sorted(mapping.items()) if name.upper() in SOURCE_KEYS]
+    order = proxy_order(dict(mapping))
+    if order:
+        rows.append(f"  本来源首选 {order[0]}（仅按本组变量判断，终端与项目合并后可能不同）")
+    return rows
 
 
 LIMIT = 1024 * 1024
@@ -152,7 +161,17 @@ def file_rows(path, sources=None, label=None):
                 return ["  MCP 服务清单格式异常，未核验"]
             commands = sum("command" in s for s in servers.values())
             urls = sum("url" in s for s in servers.values())
-            return [f"  声明 {len(servers)} 个 MCP 服务，含命令 {commands} 个，含网址 {urls} 个。请逐项核对来源，未启动或连接"]
+            rows = [f"  声明 {len(servers)} 个 MCP 服务，含命令 {commands} 个，含网址 {urls} 个。请逐项核对来源，未启动或连接"]
+            explicit = 0
+            for server in servers.values():
+                env = server.get("env", {})
+                if not isinstance(env, dict):
+                    rows.append("  MCP 环境配置格式异常，未核验")
+                elif any(k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY") for k in env):
+                    explicit += 1
+            if commands or explicit:
+                rows.append(f"  {explicit} 个服务单独声明了代理或例外。子进程是否继承代理需单独核验。")
+            return rows
         if sources is not None:
             sources.append((label, config.get("env", {})))
         rows = env_rows(config.get("env", {}))

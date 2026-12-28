@@ -338,7 +338,7 @@ func globalFilters(readRules func() ([]*wf.Rule, error)) ([]*wf.Rule, bool, erro
 			ours = append(ours, filter)
 		}
 	}
-	return ours, hasUpstreamPath(filters), nil
+	return ours, activePermits(filters, globalStatus(ours)), nil
 }
 
 func globalStatus(rules []*wf.Rule) response {
@@ -459,7 +459,7 @@ func tunnelRebindRules(installed []*wf.Rule, luid uint64) ([]*wf.Rule, error) {
 }
 
 func rebindTUN(s *wf.Session, watcher *tunWatcher, plan globalPlan, luid uint64,
-	installed, upstream []*wf.Rule) (response, error) {
+	installed, upstream []*wf.Rule, refresh bool) (response, error) {
 	replacements, err := tunnelRebindRules(installed, luid)
 	if err != nil {
 		return response{}, err
@@ -468,7 +468,19 @@ func rebindTUN(s *wf.Session, watcher *tunWatcher, plan globalPlan, luid uint64,
 	if err != nil {
 		return response{}, err
 	}
-	if hasUpstreamPath(current) {
+	if refresh {
+		if len(replacements) > 0 || !activePermits(current, globalStatus(installed)) || !tunMonitorRunning() {
+			return response{}, errors.New("当前登记或上游状态已变化，未更新守护")
+		}
+		var preflight processWatch
+		defer preflight.close()
+		if err := preflight.check(plan); err != nil {
+			return response{}, err
+		}
+		if _, err := adapterGUID(luid); err != nil {
+			return response{}, err
+		}
+	} else if activePermits(current, globalStatus(installed)) {
 		return response{}, errors.New("当前隧道已有放行，请重新核验系统状态")
 	}
 	if err := tunnelTopology(plan.Interface, luid); err != nil {
@@ -478,7 +490,7 @@ func rebindTUN(s *wf.Session, watcher *tunWatcher, plan globalPlan, luid uint64,
 		return response{}, err
 	}
 	if err := watcher.start(plan, luid, upstream); err != nil {
-		return response{}, err
+		return response{}, fmt.Errorf("保留公网阻断，启动守护失败。请核验系统规则并重新登记 TUN。%w", err)
 	}
 	if len(replacements) > 0 {
 		ids := make([]wf.RuleID, 0, len(replacements))
@@ -565,7 +577,8 @@ func runGlobal(action string, watcher *tunWatcher) (response, error) {
 		return globalStatus(left), nil
 	}
 	upgrade := action == "global-watch-upgrade"
-	rebind := action == "global-watch-rebind"
+	refresh := action == "global-watch-refresh"
+	rebind := action == "global-watch-rebind" || refresh
 	old := globalStatus(before)
 	switch {
 	case rebind && (old.Mode != "tun" || !old.Strict || !old.ProcessBound):
@@ -637,7 +650,7 @@ func runGlobal(action string, watcher *tunWatcher) (response, error) {
 		}
 	}
 	if rebind {
-		return rebindTUN(s, watcher, plan, luid, before, upstream)
+		return rebindTUN(s, watcher, plan, luid, before, upstream, refresh)
 	}
 	if watcher != nil {
 		if err := watcher.start(plan, luid, upstream); err != nil {

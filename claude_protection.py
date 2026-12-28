@@ -13,7 +13,7 @@ import desktop_guard
 import diagnostics
 
 
-CHECKS = ("专用入口", "Claude 桌面版", "Claude Code CLI", "CLI 代理与隐私", "运行中连接", "子进程", "桌面辅助程序")
+CHECKS = ("专用入口", "Claude 桌面版", "Claude Code CLI", "CLI 代理与隐私", "运行中连接", "子进程", "桌面辅助程序", "桌面端后台", "UDP / HTTP3")
 UNREAD = ("待核验", "本次未能读取，稍后可重新核验。", "warn")
 ERRORS = (OSError, RuntimeError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.SubprocessError)
 
@@ -22,14 +22,38 @@ _TCP = r"""
 $sid = (Get-Process -Id $PID).SessionId
 $ids = @(Get-Process -Name claude,claude-code,claude-desktop,claudedesktop -ErrorAction SilentlyContinue |
     Where-Object { $_.SessionId -eq $sid } | ForEach-Object { $_.Id })
+$desktop = @(Get-Process -Name claude,claude-desktop,claudedesktop -ErrorAction SilentlyContinue |
+    Where-Object { $_.SessionId -eq $sid -and $_.Path -and $_.Path -match '\\(Claude|AnthropicClaude|WindowsApps)\\' })
+$background = @($desktop | Where-Object { $_.MainWindowHandle -eq 0 }).Count
 $rows = @()
+$udp = $null
 if ($ids.Count) {
+    try {
+        $udp = @(Get-NetUDPEndpoint -ErrorAction Stop | Where-Object { $_.OwningProcess -in $ids }).Count
+    } catch { $udp = $null }
     $rows = @(Get-NetTCPConnection -ErrorAction Stop |
         Where-Object { $_.OwningProcess -in $ids -and $_.State -eq 'Established' } |
         ForEach-Object { @{host=[string]$_.RemoteAddress; port=[int]$_.RemotePort} })
 }
-ConvertTo-Json -Compress -InputObject $rows
+ConvertTo-Json -Depth 4 -Compress -InputObject @{tcp=$rows; udp=$udp; desktop=$desktop.Count; background=$background}
 """
+
+
+def background_readings(sample):
+    count, hidden, udp = sample.get("desktop"), sample.get("background"), sample.get("udp")
+    desktop = UNREAD
+    if type(count) is int and type(hidden) is int and 0 <= hidden <= count:
+        if count == 0:
+            desktop = ("未发现", "未见可识别的桌面端进程。", "quiet")
+        elif count == hidden:
+            desktop = ("后台运行", f"有 {count} 个桌面进程，未见主窗口。退出前请确认已保存工作。", "blue")
+        else:
+            desktop = ("运行中", f"检测到 {count} 个桌面进程，含可见窗口。", "blue")
+    transport = UNREAD
+    if type(udp) is int and udp >= 0:
+        transport = ("有本地端口" if udp else "无样本", f"本机 UDP 端点 {udp} 个。不能据此判断 HTTP/3 或实际出口。",
+                     "blue" if udp else "quiet")
+    return desktop, transport
 
 
 def connection_result(rows, gateway):
@@ -53,8 +77,12 @@ def connection_result(rows, gateway):
 
 def cli_result(sources, gateway, domains):
     proxies, disabled = set(), set()
+    selected = []
     warnings = []
     for env in sources:
+        order = claude_sources.proxy_order(dict(env))
+        if order:
+            selected.append(order[0])
         for key, value in env.items():
             key = key.upper()
             if key not in claude_sources.NETWORK_KEYS or value == "":
@@ -78,7 +106,8 @@ def cli_result(sources, gateway, domains):
     if not gateway or not proxies or not any(k != "ALL_PROXY" for k, _ in proxies):
         return "待核验", "未确认 CLI 的 HTTP 代理。可在「应用熔断」复制专用终端命令。", "warn"
     if any(v != gateway for _, v in proxies):
-        return "入口不同", "环境或用户设置中的代理与专用入口不一致，检查终端和项目覆盖项。", "warn"
+        keys = "、".join(dict.fromkeys(selected))
+        return "入口不同", f"本机来源首选变量 {keys}，存在不一致配置。请在「CLI 配置来源」检查覆盖项。", "warn"
     return ("配置匹配", f"助手环境和用户设置中已发现匹配代理。遥测及错误上报停用项 {len(disabled)}/2，终端和项目另核。", "blue")
 
 
@@ -166,8 +195,10 @@ def inspect():
     except ERRORS:
         result["子进程"] = UNREAD
     try:
-        rows = json.loads(desktop_guard.powershell(_TCP, timeout=18))
-        result[CHECKS[4]] = connection_result(rows, gateway)
+        sample = json.loads(desktop_guard.powershell(_TCP, timeout=18))
+        if isinstance(sample, dict):
+            result["桌面端后台"], result["UDP / HTTP3"] = background_readings(sample)
+            result[CHECKS[4]] = connection_result(sample["tcp"], gateway)
     except ERRORS:
         pass
     return result

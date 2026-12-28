@@ -281,7 +281,8 @@ class PortablePanel:
         stamp = f"{datetime.now():%H:%M:%S} · {reason}"
         self.local_time.configure(text=stamp)
         if self.events is not None and self.events.tokens:
-            self.monitor_status.configure(text=f"{stamp} · 本机复核完成，持续监测网络变化与唤醒。")
+            summary = "客户端或配置待核对" if "未发现" in names or "无法读取" in names or "读取失败" in readings[0] else "已复查进程与配置"
+            self.monitor_status.configure(text=f"{stamp} · {summary}，未实测公网。")
 
     def browser_url(self):
         if self.browser is None:

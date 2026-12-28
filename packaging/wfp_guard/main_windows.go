@@ -215,7 +215,7 @@ func main() {
 	var err error
 	action := os.Args[1]
 	var watcher *tunWatcher
-	if action == "global-watch-install" || action == "global-watch-upgrade" || action == "global-watch-rebind" {
+	if action == "global-watch-install" || action == "global-watch-upgrade" || action == "global-watch-rebind" || action == "global-watch-refresh" {
 		watcher = &tunWatcher{}
 		defer watcher.close()
 	}

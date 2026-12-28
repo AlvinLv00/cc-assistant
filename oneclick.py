@@ -54,7 +54,7 @@ TASK = "v2rayN AgentRoute Rules"
 DESKTOP_PORT_ACTIONS = ("desktop-port-enable", "desktop-port-restore")
 STORE_ACTIONS = ("store-loopback-enable", "store-loopback-remove")
 WINDOWS_UPDATE_ACTIONS = ("windows-update-disable", "windows-update-restore")
-TUN_GUARD_ACTIONS = ("tun-enable", "tun-upgrade", "tun-rebind", "tun-lock", "tun-restore", "tun-report")
+TUN_GUARD_ACTIONS = ("tun-enable", "tun-upgrade", "tun-rebind", "tun-refresh", "tun-lock", "tun-restore", "tun-report")
 DOMESTIC_ACTIONS = ("cn-enable", "cn-disable")
 ACTIONS = ("replace-socks", "install", "restore", "update", "guard-install", "guard-restore", "ipv6-disable", "ipv6-restore", "residential",
            "reset-assistant", "restore-snapshot", *DESKTOP_PORT_ACTIONS, *TUN_GUARD_ACTIONS, *DOMESTIC_ACTIONS,

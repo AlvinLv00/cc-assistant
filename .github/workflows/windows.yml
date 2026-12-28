@@ -22,6 +22,8 @@ jobs:
           cache-dependency-path: packaging/wfp_guard/go.sum
       - run: python -m pip install PyInstaller==6.22.3 PyYAML==6.0.5
       - run: go test -count=1 ./...
+        env:
+          CC_TEST_WFP_READBACK: '1'
         working-directory: packaging/wfp_guard
       - run: go build -trimpath -o ../../cc-wfp-guard.exe .
         working-directory: packaging/wfp_guard

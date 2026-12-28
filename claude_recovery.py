@@ -76,7 +76,10 @@ def snapshot(items):
     with local_records.database() as db:
         if local_records.read(db, SNAPSHOT):
             raise ValueError("已有偏好备份，请先恢复或删除旧备份。未执行清理。")
-        local_records.save(db, SNAPSHOT, {"date": stamp(), "files": saved})
+        payload = {"date": stamp(), "files": saved}
+        local_records.save(db, SNAPSHOT, payload)
+        if local_records.read(db, SNAPSHOT) != payload:
+            raise ValueError("偏好备份回读失败，已停止清理。")
 
 
 def pending():
@@ -98,6 +101,7 @@ def summary():
     text = " · ".join(journal) if journal else "暂无清理记录"
     if backup:
         text += f"\n偏好备份 · {backup['date']} · {len(backup['files'])} 个文件"
+        text += "（仅支持常用偏好，不含登录、会话和代理）"
     else:
         text += "\n暂无偏好备份"
     return text, bool(backup)

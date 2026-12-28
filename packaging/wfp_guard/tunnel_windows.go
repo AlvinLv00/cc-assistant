@@ -256,18 +256,24 @@ func runTunnelProbe() error {
 }
 
 type tunWatcher struct {
-	processes  processWatch
-	index      uint32
-	luid       uint64
-	rules      []*wf.Rule
-	event      windows.Handle
-	session    *wf.Session
-	plan       globalPlan
-	nextLookup time.Time
-	lookup     chan peerRefresh
-	events     []string
-	lastNote   string
-	lastSeen   map[globalPeer]time.Time
+	id          windows.GUID
+	nextAudit   time.Time
+	nextRetry   time.Time
+	interrupted time.Time
+	lastStatus  string
+	statusTime  time.Time
+	processes   processWatch
+	index       uint32
+	luid        uint64
+	rules       []*wf.Rule
+	event       windows.Handle
+	session     *wf.Session
+	plan        globalPlan
+	nextLookup  time.Time
+	lookup      chan peerRefresh
+	events      []string
+	lastNote    string
+	lastSeen    map[globalPeer]time.Time
 }
 
 func (w *tunWatcher) note(state, reason string) {
@@ -353,6 +359,11 @@ func hasUpstreamPath(rules []*wf.Rule) bool {
 }
 
 func (w *tunWatcher) start(plan globalPlan, luid uint64, rules []*wf.Rule) error {
+	id, err := adapterGUID(luid)
+	if err != nil {
+		return err
+	}
+	w.id = id
 	w.index, w.luid, w.rules, w.plan = plan.Interface, luid, rules, plan
 	for _, peer := range plan.Peers {
 		if peer.Hostname != "" {
@@ -399,7 +410,7 @@ func (w *tunWatcher) ready() error {
 	if err := w.processes.check(w.plan); err != nil {
 		return err
 	}
-	return tunnelTopology(w.index, w.luid)
+	return checkAdapter(w.id, w.index, w.luid)
 }
 
 func (w *tunWatcher) refresh() error {
@@ -410,6 +421,9 @@ func (w *tunWatcher) refresh() error {
 			os.Exit(1)
 		}
 		if wasOpen {
+			w.interrupted = time.Now()
+			w.lookup = nil
+			w.nextLookup = time.Time{}
 			w.note("上游放行已收回", err.Error())
 		}
 		return err
@@ -421,12 +435,24 @@ func (w *tunWatcher) refresh() error {
 	if err != nil {
 		return err
 	}
+	if !w.interrupted.IsZero() && w.plan.Client != "" {
+		if err := verifyGuardBase(s, w.luid); err != nil {
+			s.Close()
+			return err
+		}
+	}
 	if err := s.ChangeRules(w.rules, nil, w.ready); err != nil {
 		s.Close()
 		return err
 	}
 	w.session = s
-	w.note("上游放行已建立", fmt.Sprintf("登记网卡 %d 与两条公网路由均通过核验", w.index))
+	if w.interrupted.IsZero() {
+		w.note("上游放行已建立", fmt.Sprintf("登记网卡 %d 与两条公网路由均通过核验", w.index))
+	} else {
+		w.note("上游放行已恢复", fmt.Sprintf("中断 %.1f 秒，进程与网卡 %d 已恢复，未探测网站", time.Since(w.interrupted).Seconds(), w.index))
+		w.interrupted = time.Time{}
+	}
+	w.nextAudit = time.Time{}
 	return nil
 }
 
@@ -437,8 +463,60 @@ func (w *tunWatcher) run() {
 			return
 		}
 		// Closing the session removes both connection and packet layer permits.
-		if w.refresh() == nil && w.lastSeen != nil {
-			w.refreshPeers()
+		w.tick(time.Now())
+	}
+}
+
+// Poll the operating system only. An HTTP or DNS timeout is never a cutoff signal.
+func (w *tunWatcher) tick(now time.Time) {
+	if w.session == nil {
+		if now.Before(w.nextRetry) {
+			return
 		}
+		w.nextRetry = now.Add(time.Second)
+		if w.plan.Client != "" {
+			oldIndex, oldLUID := w.index, w.luid
+			if err := w.recoverAdapter(); err != nil {
+				w.publish("waiting", err.Error(), now)
+				return
+			}
+			if oldIndex != w.index || oldLUID != w.luid {
+				w.note("原 TUN 网卡已找回", fmt.Sprintf("身份核对通过，当前接口 %d，正在复查放行", w.index))
+			}
+		}
+	}
+	if err := w.refresh(); err != nil {
+		w.publish("waiting", err.Error(), now)
+		return
+	}
+	if w.plan.Client != "" && !now.Before(w.nextAudit) {
+		w.nextAudit = now.Add(5 * time.Second)
+		if err := w.auditPermits(); err != nil {
+			w.note("放行核验未完成", err.Error())
+			w.publish("retry", err.Error(), now)
+			return
+		}
+		w.publish("ready", "动态放行已核对", now)
+	}
+	if w.lastSeen != nil {
+		w.refreshPeers()
+	}
+}
+
+// Advisory only. A non-elevated UI must never treat a heartbeat as a fresh
+// system policy readback or use it to authorize a change.
+func (w *tunWatcher) publish(state, detail string, now time.Time) {
+	if w.lastStatus == state+detail && now.Sub(w.statusTime) < 5*time.Second {
+		return
+	}
+	w.lastStatus, w.statusTime = state+detail, now
+	key, _, err := registry.CreateKey(registry.LOCAL_MACHINE, `SOFTWARE\CC Assistant\TunMonitor`, registry.SET_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		return
+	}
+	defer key.Close()
+	data, err := json.Marshal(map[string]any{"state": state, "detail": detail, "time": now.Unix(), "luid": w.luid, "pid": os.Getpid()})
+	if err == nil {
+		_ = key.SetStringValue("Recovery", string(data))
 	}
 }

@@ -13,7 +13,7 @@ import tunnel_guard
 
 ACTIONS = {
     "tun-enable": "启用 TUN 防护", "tun-upgrade": "升级 TUN 防护", "tun-rebind": "重新登记 TUN",
-    "tun-lock": "手动锁定公网", "tun-restore": "解除全机防护", "tun-report": "核验系统规则",
+    "tun-refresh": "更新 TUN 守护", "tun-lock": "手动锁定公网", "tun-restore": "解除全机防护", "tun-report": "核验系统规则",
     "cn-enable": "开启国内直连", "cn-disable": "关闭国内直连",
 }
 POLICY_FIELDS = ("mode", "luid", "strict", "upstream", "watching", "processBound")
@@ -116,6 +116,8 @@ class ProtectionControls:
         advanced = panel.more_actions(card, "防护高级操作")
         self.lock_button = panel.action_row(advanced, "手动锁定公网", "target", lambda: self.apply("tun-lock"),
                                              "点击并确认后断开公网。使用 TUN 防护时，此按钮不可用。")
+        self.refresh_guard_button = panel.action_row(advanced, "更新 TUN 守护", "refresh", lambda: self.apply("tun-refresh"),
+                                                     "升级助手后，将正在运行的守护换成当前版本。保留公网阻断，连接会短暂中断。")
         self.restore_button = panel.action_row(advanced, "解除全机防护", "back", lambda: self.apply("tun-restore"),
                                                "停止国内直连并撤销助手设置的 Windows 公网规则。")
         panel.action_row(advanced, "查看状态记录", "copy", self.show_history, "按时间查看用户操作、Windows 规则、TUN 变化和出口诊断。")
@@ -157,7 +159,7 @@ class ProtectionControls:
             "助手通过 Windows 筛选平台（WFP）控制 IPv4 和 IPv6 出站。\n\n"
             "全机锁定会阻断公网并保留局域网。恢复时，在「全机规则」点「解除全机防护」。\n\n"
             "TUN 防护允许已登记的隧道和代理上游。隧道路由失效时，后台收回上游放行。"
-            "原隧道恢复后，后台重新核验并放行。系统 DNS 无法解析前置时，会尝试已登记物理网卡的局域网 DNS，"
+            "同一网卡重新上线后可自动找回。身份变化时保留阻断，需要重新登记。公网探测失败不会切断连接。系统 DNS 无法解析前置时，会尝试已登记物理网卡的局域网 DNS，"
             "仅查询代理前置域名。可在「查看状态记录」查看恢复情况。\n\n"
             "桌面端熔断限制所选程序的非回环连接，在「桌面端熔断」中管理。"
             "Chrome 的 ERR_NETWORK_ACCESS_DENIED 表明连接被拒绝。可点「核验系统规则」确认当前防护。",
@@ -301,9 +303,10 @@ class ProtectionControls:
         elif domestic[0] == "已暂停":
             domestic = (domestic[0], f"{domestic[1]}。可点「重新检查 TUN」复测，或关闭国内直连以恢复原分流。", domestic[2])
         self.render("国内公网直连", domestic)
-        self.panel.notify("tun-protection", observed.policy[0] == "公网已熔断" or observed.policy[2] == "bad",
-                          "公网防护需要处理", "查看 Windows 规则状态和熔断记录。",
-                          action=self.panel.open_protection)
+        waiting = observed.policy[0] in ("公网已熔断", "等待恢复", "正在重试")
+        self.panel.notify("tun-protection", waiting or observed.policy[2] == "bad",
+                          "公网防护需要处理", observed.policy[1] if waiting else "查看 Windows 规则状态和熔断记录。",
+                          threshold=2 if waiting else 1, action=self.panel.open_protection)
         self.panel.notify("domestic-direct", observed.domestic[0] == "已暂停", "国内公网直连暂停",
                           "打开公网防护可查看原因或关闭国内直连。", threshold=2, action=self.panel.open_protection)
         self.set_controls()
@@ -323,6 +326,7 @@ class ProtectionControls:
 
     def can_enable_domestic(self):
         return (self.tun_ready() and self.last and self.last["mode"] == "tun"
+                and self.states.get("全机规则") not in ("公网已熔断", "等待恢复", "正在重试", "上次公网已熔断")
                 and self.states.get("Claude 固定出口") in ("已读到规则", "实测通过", "未通过", "检测中"))
 
     def show_recovery_notice(self, mode):
@@ -334,12 +338,14 @@ class ProtectionControls:
         elif mode == "incomplete":
             message = "全机规则需要处理。可先核验系统规则，或点「解除全机防护」清除助手的规则。"
         elif mode == "tun":
-            if self.states.get("TUN 本机状态") == "网卡已变化":
+            if state == "守护已放行" and not self.tun_issue:
+                pass
+            elif self.states.get("TUN 本机状态") == "网卡已变化":
                 message = ("TUN 网卡已重建，点「重新登记 TUN」核对并更新登记。"
                            if self.last.get("processBound") and not self.last.get("upstream")
                            else "TUN 网卡已重建，请先点「核验系统规则」确认当前登记。")
-            elif state == "公网已熔断":
-                message = "Windows 已收回代理上游放行。可在「查看状态记录」核对中断时间和原因。"
+            elif state in ("公网已熔断", "等待恢复", "正在重试"):
+                message = self.rows["全机规则"][1].cget("text")
             elif state in ("上次公网已熔断", "防护状态异常"):
                 message = "上游放行需要核验。点「核验系统规则」读取 Windows 当前状态。"
             elif self.tun_issue:
@@ -373,7 +379,8 @@ class ProtectionControls:
         elif not legacy and self.upgrade_tun_button.winfo_manager():
             self.upgrade_tun_button.pack_forget()
         rebind = (tun_installed and self.last.get("strict") and self.last.get("processBound")
-                  and not self.last.get("upstream"))
+                  and (self.states.get("全机规则") == "等待恢复" or
+                       not self.last.get("upstream") and self.states.get("全机规则") != "守护已放行"))
         if rebind and not self.rebind_tun_button.winfo_manager():
             self.rebind_tun_button.pack(fill="x", before=self.stop_tun_button, pady=(0, 4))
         elif not rebind and self.rebind_tun_button.winfo_manager():
@@ -395,6 +402,8 @@ class ProtectionControls:
             (self.recovery_button, installed),
             (self.upgrade_tun_button, legacy),
             (self.rebind_tun_button, rebind),
+            (self.refresh_guard_button, tun_installed and self.last.get("processBound") and
+             self.states.get("全机规则") not in ("公网已熔断", "等待恢复", "上次公网已熔断")),
             (self.lock_button, not installed), (self.restore_button, True),
             (self.claude_button, not self.claude_checking and self.states.get("Claude 固定出口")
              in ("已读到规则", "实测通过", "暂未核验", "未通过", "线路已变化")),
@@ -425,6 +434,7 @@ class ProtectionControls:
         confirmation = {
             "tun-enable": "启用后，关闭 v2rayN 的 TUN 会断开公网，局域网仍可用。可通过「关闭 TUN 防护」恢复。",
             "tun-upgrade": "先核对当前 TUN 并验证新规则，再移除旧规则。升级后关闭 TUN 会断开公网，局域网仍可用。",
+            "tun-refresh": "核对当前代理和登记网卡后，替换运行中的守护。切换时保留公网阻断，网络会短暂中断。若启动失败，需重新登记 TUN。继续吗？",
             "tun-rebind": "重新核验当前 v2rayN、代理内核和 TUN 路由。重新登记期间持续阻断物理网卡公网绕行。",
             "tun-lock": "本机公网将保持阻断，直到解除全机防护。规则保留局域网例外。",
             "cn-enable": "本机 TUN、AgentRoute 和防护规则通过核验后，允许经核验的国内 IPv4 HTTPS 使用本地宽带。本机 TUN 或防护规则失效时，撤销临时直连放行。",
@@ -443,6 +453,7 @@ class ProtectionControls:
             "tun-report": "正在读取 Windows 防护规则。若出现授权提示，请确认。",
             "tun-enable": "正在核对 TUN、代理出口和允许出站的地址。",
             "tun-upgrade": "正在核对 TUN 并升级 Windows 防护。若出现授权提示，请确认。",
+            "tun-refresh": "正在核对登记网卡并更新守护，请稍候…",
             "tun-rebind": "正在核对并重新登记 TUN。若出现授权提示，请确认。",
             "cn-enable": "正在核对国内直连条件。v2rayN 重载后会再次检查 TUN 本机状态。",
         }.get(mode, "正在处理。若出现 Windows 授权提示，请确认。"))
@@ -534,6 +545,7 @@ class ProtectionControls:
             message = {
                 "tun-enable": "TUN 防护已开启。系统已确认安装完成。",
                 "tun-upgrade": "熔断已升级。现在可关闭 v2rayN 的 TUN 并复测公网访问。",
+                "tun-refresh": "已更新 TUN 守护。Windows 已确认放行，公网可用性可在本机环境检测中复测。",
                 "tun-rebind": "TUN 已重新登记，Windows 已确认恢复放行。",
                 "tun-restore": "TUN 防护已关闭。" if was_tun else "系统已确认解除全机防护。",
                 "cn-enable": data.get("domesticSample") or "国内直连已启用。点「实测国内站点」核对访问。",

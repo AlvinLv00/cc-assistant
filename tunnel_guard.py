@@ -12,6 +12,7 @@ import socket
 import sqlite3
 import subprocess
 import tempfile
+import time
 from threading import Thread
 
 import desktop_guard
@@ -282,9 +283,11 @@ def _worker(action, plan=None, *, timeout=35):
     return report
 
 
-def install_tun_monitor(plan, *, upgrade=False, rebind=False):
+def install_tun_monitor(plan, *, upgrade=False, rebind=False, refresh=False):
     helper = desktop_guard.installed_worker()
     action = "global-watch-rebind" if rebind else "global-watch-upgrade" if upgrade else "global-watch-install"
+    if refresh:
+        action = "global-watch-refresh"
     process = subprocess.Popen([str(helper), action], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=oneclick.NO_WINDOW)
     ready = Queue(maxsize=1)
@@ -447,6 +450,46 @@ def claude_reading():
     return "已读到规则", "可点击「复测 Claude」核对域名命中及固定线路连通性。", "blue"
 
 
+def recovery_snapshot(record):
+    """Short-lived guard telemetry. Never persist it as an elevated policy read."""
+    if not record or record.get("mode") != "tun" or not record.get("processBound"):
+        return None
+    try:
+        import winreg
+        import windows_processes
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\CC Assistant\TunMonitor",
+                            0, winreg.KEY_QUERY_VALUE | winreg.KEY_WOW64_64KEY) as key:
+            raw, kind = winreg.QueryValueEx(key, "Recovery")
+        if kind != winreg.REG_SZ or len(raw) > 2048:
+            return None
+        data = json.loads(raw)
+        if (data["state"] not in ("ready", "waiting", "retry") or not isinstance(data["detail"], str)
+                or type(data["time"]) is not int or not 0 <= time.time() - data["time"] <= 12
+                or type(data["luid"]) is not int or data["luid"] <= 0
+                or not any(pid == data["pid"] for pid, _ in windows_processes.session_processes(["cc-wfp-guard.exe"]))):
+            return None
+        return data
+    except (ImportError, KeyError, TypeError, OSError, ValueError):
+        return None
+
+
+def recovery_reading(record, policy, pulse, *, live):
+    if not pulse:
+        return policy
+    if live and (not record.get("watching") or record["luid"] != pulse["luid"]
+                 or record.get("upstream") != (pulse["state"] == "ready") and pulse["state"] != "retry"):
+        return policy
+    stamp = datetime.fromtimestamp(pulse["time"]).strftime("%H:%M:%S")
+    cause = pulse["detail"].splitlines()[0][:92] if pulse["detail"] else "等待本机状态更新"
+    if pulse["state"] == "waiting":
+        return ("公网已熔断" if live else "等待恢复", f"{stamp} 守护报告 · {cause}。保留阻断，正在自动复查。", "warn")
+    if pulse["state"] == "retry":
+        return "正在重试", f"{stamp} 放行核验未完成 · {cause}。5 秒后自动重试。", "warn"
+    if live:
+        return policy
+    return "守护已放行", f"{stamp} 守护已核对动态规则。公网可用性未实测，可点「核验系统规则」读回完整策略。", "blue"
+
+
 def observe(last):
     import domestic_direct
 
@@ -457,10 +500,13 @@ def observe(last):
     except READ_ERRORS as error:
         reason = ("点「核验系统规则」，按 Windows 提示授权后读取。"
                   if isinstance(error, PermissionError) else str(error).splitlines()[0])
-        return Observation(policy_reading(last, live=False, reason=reason),
-                           tunnel_reading(last, live=False, agentroute=agentroute), None, agentroute, domestic)
-    return Observation(policy_reading(record, live=True), tunnel_reading(record, live=True, agentroute=agentroute),
-                       record, agentroute, domestic)
+        pulse = recovery_snapshot(last)
+        policy = recovery_reading(last, policy_reading(last, live=False, reason=reason), pulse, live=False)
+        reference = dict(last, luid=pulse["luid"]) if pulse and pulse["state"] == "ready" else last
+        return Observation(policy, tunnel_reading(reference, live=False, agentroute=agentroute),
+                           None, agentroute, domestic)
+    policy = recovery_reading(record, policy_reading(record, live=True), recovery_snapshot(record), live=True)
+    return Observation(policy, tunnel_reading(record, live=True, agentroute=agentroute), record, agentroute, domestic)
 
 
 def current_drop_evidence():
@@ -504,6 +550,11 @@ def change(mode):
         domestic_direct.disable()
         plan = {"mode": "lock", "interface": 0, "peers": []}
     else:
+        if mode == "tun-refresh":
+            record = policy_record()
+            if (record["mode"] != "tun" or not record.get("strict") or not record.get("processBound")
+                    or not record.get("upstream") or not record.get("watching")):
+                raise ValueError("需要已运行的 TUN 守护。若已熔断，请先核验系统规则并重新登记 TUN。")
         if mode == "tun-rebind":
             record = policy_record()
             if record["mode"] != "tun" or not record.get("strict") or not record.get("processBound") or record.get("upstream"):
@@ -511,6 +562,8 @@ def change(mode):
         root, config = diagnostics.active_runtime()
         sidecar_paths = []
         index = verified_interface(config, root=root, sidecar_paths=sidecar_paths)
+        if mode == "tun-refresh" and interface_luid(index) != record["luid"]:
+            raise ValueError("登记网卡已变化，未替换守护。请核验系统规则。")
         peers = peers_for_routes(root, config)
         checked_paths = []
         if (verified_interface(config, root=root, sidecar_paths=checked_paths) != index or checked_paths != sidecar_paths
@@ -521,7 +574,9 @@ def change(mode):
         if sidecar_paths:
             plan["sidecar"] = sidecar_paths[0]
     plan["local"] = local_networks()
-    if mode == "tun-rebind":
+    if mode == "tun-refresh":
+        result = policy_record(install_tun_monitor(plan, refresh=True))
+    elif mode == "tun-rebind":
         result = policy_record(install_tun_monitor(plan, rebind=True))
     elif mode == "tun-upgrade":
         result = policy_record(install_tun_monitor(plan, upgrade=True))

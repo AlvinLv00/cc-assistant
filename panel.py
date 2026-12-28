@@ -1393,10 +1393,13 @@ class Panel:
                     self._resume_pending = False
                     self.invalidate_route()
                     self.scan()
-                    reason = "检测到长时间暂停" if resumed else "Windows 网卡发生变化"
+                    reason = ("Windows 已唤醒" if changed and self.interface_changes.last_resume else
+                              "检测到长时间暂停" if resumed else "Windows 网卡发生变化")
                     self.protection.event(reason + "，正在只读复查本机状态。", source="网络事件")
                 self.protection.refresh()
-                self.next_protection_check = now + 15
+                self.next_protection_check = now + (4 if changed or resumed or
+                                                     self.protection.states.get("全机规则") in
+                                                     ("公网已熔断", "等待恢复", "正在重试") else 15)
         self.app.after(1000 if self.interface_changes else 15000, self.monitor_protection)
 
     def show_environment(self):
