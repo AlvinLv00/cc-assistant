@@ -19,6 +19,25 @@ func TestGlobalReadbackReportsEnumerationFailure(t *testing.T) {
 	}
 }
 
+func TestWindowsMissingFilterLookup(t *testing.T) {
+	session, err := wf.New(&wf.Options{Name: "CC Assistant lookup test"})
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		t.Skip("WFP enumeration requires elevation")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	id, err := windows.GenerateGUID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := session.Rule(wf.RuleID(id))
+	if err != nil || got != nil {
+		t.Fatalf("unused rule key: got %v, error %v", got, err)
+	}
+}
+
 var checkLocalWFP = flag.Bool("verify-transaction", false, "read back test filters inside an aborted transaction")
 
 // Opt-in administrator integration test. All test objects are created inside
